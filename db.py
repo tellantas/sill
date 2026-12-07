@@ -133,6 +133,136 @@ def leer_hoja_fresco(nombre_hoja: str) -> pd.DataFrame:
 
 
 # ─────────────────────────────────────────────────────────────
+# Lectura y escritura PUNTUAL (filtran en el servidor y tocan solo
+# las filas necesarias). A diferencia de leer_hoja/escribir_hoja,
+# estas funciones lanzan la excepción si algo falla, para que la
+# pantalla no informe un éxito que no ocurrió.
+# ─────────────────────────────────────────────────────────────
+
+# Máximo de valores por filtro "in" (evita URLs demasiado largas)
+_IN_CHUNK = 100
+
+
+def leer_filtrado(nombre_hoja: str, columnas: str = "*", eq: dict | None = None,
+                  in_: tuple | None = None) -> pd.DataFrame:
+    """
+    Lee solo las filas que cumplen los filtros, aplicados en el servidor.
+      eq:  {"columna": valor, ...}        → columna = valor
+      in_: ("columna", [valores, ...])    → columna IN (valores), por lotes
+    """
+    sb = get_supabase_client()
+    table_name = TABLE_MAP.get(nombre_hoja, nombre_hoja)
+
+    def _aplicar_eq(q):
+        for col, val in (eq or {}).items():
+            q = q.eq(col, val)
+        return q
+
+    if in_ is not None:
+        col_in, valores = in_
+        valores = list(dict.fromkeys(str(v) for v in valores))
+        filas = []
+        for i in range(0, len(valores), _IN_CHUNK):
+            lote = valores[i:i + _IN_CHUNK]
+            filas.extend(_select_all(sb, table_name, columnas,
+                                     filtro=lambda q, lote=lote: _aplicar_eq(q).in_(col_in, lote)))
+    else:
+        filas = _select_all(sb, table_name, columnas, filtro=_aplicar_eq)
+
+    if not filas:
+        return pd.DataFrame(columns=None if columnas == "*" else [c.strip() for c in columnas.split(",")])
+    return _postprocess(pd.DataFrame(filas), nombre_hoja)
+
+
+def leer_registro(nombre_hoja: str, pk_val, columnas: str = "*") -> pd.Series | None:
+    """Lee una sola fila por su llave primaria. Retorna None si no existe."""
+    pk = PRIMARY_KEYS[nombre_hoja]
+    df = leer_filtrado(nombre_hoja, columnas, eq={pk: pk_val})
+    return None if df.empty else df.iloc[0]
+
+
+def _registros_para_escribir(nombre_hoja: str, filas) -> list:
+    df = filas if isinstance(filas, pd.DataFrame) else pd.DataFrame(filas)
+    if df.empty:
+        return []
+    return _clean_records(_prepare_for_write(df, nombre_hoja).to_dict(orient="records"))
+
+
+def insertar_filas(nombre_hoja: str, filas) -> int:
+    """
+    INSERT de filas nuevas (lista de dicts o DataFrame). No sobrescribe:
+    si el ID ya existe la base de datos rechaza la operación.
+    """
+    registros = _registros_para_escribir(nombre_hoja, filas)
+    if registros:
+        sb = get_supabase_client()
+        table_name = TABLE_MAP.get(nombre_hoja, nombre_hoja)
+        for i in range(0, len(registros), 500):
+            sb.table(table_name).insert(registros[i:i + 500]).execute()
+    return len(registros)
+
+
+def actualizar_fila(nombre_hoja: str, pk_val, cambios: dict) -> None:
+    """UPDATE de las columnas indicadas en UNA fila (por llave primaria)."""
+    registros = _registros_para_escribir(nombre_hoja, [cambios])
+    if not registros:
+        return
+    pk = PRIMARY_KEYS[nombre_hoja]
+    sb = get_supabase_client()
+    table_name = TABLE_MAP.get(nombre_hoja, nombre_hoja)
+    sb.table(table_name).update(registros[0]).eq(pk, pk_val).execute()
+
+
+def eliminar_fila(nombre_hoja: str, pk_val) -> None:
+    """DELETE de UNA fila por su llave primaria."""
+    if nombre_hoja == "movimientos":
+        table_name, pk = "servicios", "id_servicio"
+    else:
+        table_name, pk = TABLE_MAP.get(nombre_hoja, nombre_hoja), PRIMARY_KEYS[nombre_hoja]
+    get_supabase_client().table(table_name).delete().eq(pk, pk_val).execute()
+
+
+def guardar_filas(nombre_hoja: str, df: pd.DataFrame) -> int:
+    """
+    UPSERT solo de las filas recibidas (filas completas). No borra nada,
+    a diferencia de escribir_hoja.
+    """
+    registros = _registros_para_escribir(nombre_hoja, df)
+    if registros:
+        sb = get_supabase_client()
+        table_name = TABLE_MAP.get(nombre_hoja, nombre_hoja)
+        for i in range(0, len(registros), 500):
+            sb.table(table_name).upsert(registros[i:i + 500]).execute()
+    return len(registros)
+
+
+def max_consecutivo(nombre_hoja: str, columna: str, prefijo: str, max_digitos: int = 8) -> int:
+    """
+    Mayor consecutivo numérico de los IDs que empiezan por `prefijo`
+    (p. ej. 'TR01_S' → 'TR01_S0123' da 123), consultado en el servidor.
+
+    Hace una consulta por cantidad de dígitos y trae solo 1 fila en cada una:
+    entre IDs con la misma cantidad de dígitos el orden de texto coincide con
+    el numérico. Equivale a _max_consecutivo_por_prefijo de sill.py sin
+    descargar la tabla.
+    """
+    import re
+    sb = get_supabase_client()
+    table_name = TABLE_MAP.get(nombre_hoja, nombre_hoja)
+    base = re.escape(prefijo)
+    maximo = 0
+    for digitos in range(1, max_digitos + 1):
+        patron = f"^{base}[0-9]{{{digitos}}}([^0-9]|$)"
+        resp = (sb.table(table_name).select(columna)
+                .filter(columna, "match", patron)
+                .order(columna, desc=True).limit(1).execute())
+        if resp.data:
+            valor = str(resp.data[0][columna])[len(prefijo):len(prefijo) + digitos]
+            maximo = max(maximo, int(valor))
+    return maximo
+
+
+# ─────────────────────────────────────────────────────────────
 # Escritura
 # ─────────────────────────────────────────────────────────────
 

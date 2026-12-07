@@ -4,7 +4,9 @@ import pandas as pd
 from datetime import datetime
 import json
 from db import (leer_hoja, leer_hoja_fresco, escribir_hoja, get_supabase_client,
-                validar_carga_masiva, agregar_registros, contar_filas)
+                validar_carga_masiva, agregar_registros, contar_filas,
+                leer_filtrado, leer_registro, insertar_filas, actualizar_fila,
+                guardar_filas, eliminar_fila, max_consecutivo)
 
 # Nombres de las tablas (compatibilidad con código existente)
 SHEET_CLIENTES = "clientes"
@@ -283,9 +285,8 @@ def crear_movimiento(id_llanta, tipo, vida, placa_vehiculo='', posicion='', kilo
     try:
         # Obtener nit_cliente de la llanta si no se proporcionó
         if not nit_cliente:
-            df_llantas_mov = leer_hoja(SHEET_LLANTAS)
-            llanta_match = df_llantas_mov[df_llantas_mov['id_llanta'] == id_llanta]
-            nit_cliente = llanta_match['nit_cliente'].values[0] if not llanta_match.empty else ''
+            llanta_match = leer_registro(SHEET_LLANTAS, id_llanta, 'id_llanta,nit_cliente')
+            nit_cliente = llanta_match['nit_cliente'] if llanta_match is not None else ''
 
         # Generar ID de movimiento con formato id_cliente
         nuevo_id = generar_id_movimiento(nit_cliente) if nit_cliente else 'M001'
@@ -344,13 +345,13 @@ def calcular_costo_km_vida(id_llanta, vida, guardar=False):
     Retorna None si no hay suficientes datos
     """
     try:
-        df_llantas = leer_hoja(SHEET_LLANTAS)
-        df_servicios = leer_hoja(SHEET_SERVICIOS)
-        
-        llanta = df_llantas[df_llantas['id_llanta'] == id_llanta]
+        # Solo la llanta y sus servicios de esa vida (filtrado en el servidor)
+        llanta = leer_filtrado(SHEET_LLANTAS, eq={'id_llanta': id_llanta})
         if llanta.empty:
             return None
-        
+        df_servicios = leer_filtrado(SHEET_SERVICIOS, 'id_llanta,vida,kilometraje',
+                                     eq={'id_llanta': id_llanta, 'vida': vida})
+
         # Obtener el precio de la vida correspondiente
         precio_col = f'precio_vida{vida}'
         if precio_col not in llanta.columns or pd.isna(llanta.iloc[0][precio_col]):
@@ -379,11 +380,9 @@ def calcular_costo_km_vida(id_llanta, vida, guardar=False):
         costo_km = precio / km_recorridos
         costo_km_redondeado = round(costo_km, 2)
         
-        # Guardar en CSV si se solicita
+        # Guardar en la base de datos si se solicita (solo esa llanta)
         if guardar:
-            costo_col = f'costo_km_vida{vida}'
-            df_llantas.loc[df_llantas['id_llanta'] == id_llanta, costo_col] = costo_km_redondeado
-            escribir_hoja(SHEET_LLANTAS, df_llantas)
+            actualizar_fila(SHEET_LLANTAS, id_llanta, {f'costo_km_vida{vida}': costo_km_redondeado})
         
         return costo_km_redondeado
     
@@ -396,13 +395,13 @@ def calcular_costo_km_acumulado(id_llanta):
     Formula: suma(precios_vidas) / km_totales
     """
     try:
-        df_llantas = leer_hoja(SHEET_LLANTAS)
-        df_servicios = leer_hoja(SHEET_SERVICIOS)
-        
-        llanta = df_llantas[df_llantas['id_llanta'] == id_llanta]
+        # Solo la llanta y sus servicios (filtrado en el servidor)
+        llanta = leer_filtrado(SHEET_LLANTAS, eq={'id_llanta': id_llanta})
         if llanta.empty:
             return None
-        
+        df_servicios = leer_filtrado(SHEET_SERVICIOS, 'id_llanta,vida,kilometraje',
+                                     eq={'id_llanta': id_llanta})
+
         # Sumar todos los precios de vidas que se han usado
         vida_val = llanta.iloc[0].get('vida_actual', llanta.iloc[0].get('vida', 1))
         vida_actual = int(vida_val) if pd.notna(vida_val) else 1
@@ -440,32 +439,25 @@ def actualizar_costos_km_llanta(id_llanta):
     Recalcula costo_km_vida1, costo_km_vida2, costo_km_vida3, costo_km_vida4
     """
     try:
-        df_llantas = leer_hoja(SHEET_LLANTAS)
-        
-        llanta = df_llantas[df_llantas['id_llanta'] == id_llanta]
-        if llanta.empty:
+        # Solo la llanta y sus servicios (filtrado en el servidor)
+        df_llanta = leer_filtrado(SHEET_LLANTAS, eq={'id_llanta': id_llanta})
+        if df_llanta.empty:
             return False
-        
-        vida_val = llanta.iloc[0].get('vida_actual', llanta.iloc[0].get('vida', 1))
-        vida_actual = int(vida_val) if pd.notna(vida_val) else 1
+        df_servicios = leer_filtrado(SHEET_SERVICIOS, 'id_llanta,vida,kilometraje',
+                                     eq={'id_llanta': id_llanta})
 
-        # Recalcular costos para cada vida que se ha usado
-        for v in range(1, 5):  # Vidas 1, 2, 3, 4
-            if v <= vida_actual + 1:  # +1 porque vida 0 = nueva (vida1)
-                costo_km = calcular_costo_km_vida(id_llanta, v, guardar=False)
-                costo_col = f'costo_km_vida{v}'
-                
-                if costo_km is not None:
-                    df_llantas.loc[df_llantas['id_llanta'] == id_llanta, costo_col] = costo_km
-                else:
-                    # Si no hay suficientes datos, dejar en 0 o None
-                    if costo_col in df_llantas.columns:
-                        df_llantas.loc[df_llantas['id_llanta'] == id_llanta, costo_col] = None
-        
-        escribir_hoja(SHEET_LLANTAS, df_llantas)
+        # Misma lógica de cálculo que en el lote
+        df_calc = recalcular_costos_km_lote(df_llanta, df_servicios, [id_llanta])
+        vida_val = pd.to_numeric(df_llanta.iloc[0].get('vida_actual', 1), errors='coerce')
+        vida_actual = int(vida_val) if pd.notna(vida_val) else 1
+        cambios = {f'costo_km_vida{v}': df_calc.iloc[0].get(f'costo_km_vida{v}')
+                   for v in range(1, min(vida_actual + 1, 4) + 1)}
+
+        actualizar_fila(SHEET_LLANTAS, id_llanta, cambios)
         return True
-    
+
     except Exception as e:
+        print(f"[COSTOS] Error recalculando costos/km de {id_llanta}: {e}")
         return False
 
 def recalcular_costos_km_lote(df_llantas, df_servicios, ids_llantas):
@@ -643,31 +635,6 @@ def generar_id_cliente(nombre_cliente, df_clientes):
     nuevo_id = f"{prefijo}{max_consecutivo + 1:02d}"
     return nuevo_id
 
-def _max_consecutivo_por_prefijo(df, col_id, prefijo_completo):
-    """Busca el máximo consecutivo en una columna para un prefijo dado (ej: TR01_V)."""
-    max_num = 0
-    if not df.empty and col_id in df.columns:
-        for id_val in df[col_id].values:
-            if pd.notna(id_val):
-                id_str = str(id_val).strip()
-                if id_str.startswith(prefijo_completo):
-                    resto = id_str[len(prefijo_completo):]
-                    # Extraer solo los dígitos iniciales (antes de _ o texto opcional)
-                    num_str = ''
-                    for c in resto:
-                        if c.isdigit():
-                            num_str += c
-                        else:
-                            break
-                    if num_str:
-                        try:
-                            num = int(num_str)
-                            if num > max_num:
-                                max_num = num
-                        except ValueError:
-                            pass
-    return max_num
-
 def generar_id_unico(nit_cliente, frente=None, id_usuario=None, tipo='vehiculo'):
     """
     Genera ID único para vehículos y llantas basado en id_cliente.
@@ -679,8 +646,7 @@ def generar_id_unico(nit_cliente, frente=None, id_usuario=None, tipo='vehiculo')
 
     if tipo == 'vehiculo':
         prefijo_completo = id_cliente + '_V'
-        df_datos = leer_hoja(SHEET_VEHICULOS)
-        col_id = 'id_vehiculo'
+        hoja, col_id = SHEET_VEHICULOS, 'id_vehiculo'
     else:
         if frente:
             f_limpio = unicodedata.normalize('NFD', str(frente).upper())
@@ -690,10 +656,10 @@ def generar_id_unico(nit_cliente, frente=None, id_usuario=None, tipo='vehiculo')
         else:
             frente_abbrev = 'GE'
         prefijo_completo = f"{id_cliente}_{frente_abbrev}_LL"
-        df_datos = leer_hoja(SHEET_LLANTAS)
-        col_id = 'id_llanta'
+        hoja, col_id = SHEET_LLANTAS, 'id_llanta'
 
-    max_num = _max_consecutivo_por_prefijo(df_datos, col_id, prefijo_completo)
+    # El máximo se consulta en el servidor (sin descargar la tabla)
+    max_num = max_consecutivo(hoja, col_id, prefijo_completo)
     return f"{prefijo_completo}{max_num + 1:02d}"
 
 def generar_id_servicio(nit_cliente, frente=None):
@@ -702,10 +668,9 @@ def generar_id_servicio(nit_cliente, frente=None):
     Formato: {id_cliente}_S{4 dígitos}  → TR01_S0001
     """
     id_cliente = obtener_id_cliente(nit_cliente)
-    df_servicios = leer_hoja(SHEET_SERVICIOS)
 
     prefijo_completo = id_cliente + '_S'
-    max_num = _max_consecutivo_por_prefijo(df_servicios, 'id_servicio', prefijo_completo)
+    max_num = max_consecutivo(SHEET_SERVICIOS, 'id_servicio', prefijo_completo)
 
     return f"{prefijo_completo}{max_num + 1:04d}"
 
@@ -715,10 +680,9 @@ def generar_id_alineacion(nit_cliente):
     Formato: {id_cliente}_A{3 dígitos}  → TR01_A001
     """
     id_cliente = obtener_id_cliente(nit_cliente)
-    df_alineaciones = leer_hoja(SHEET_ALINEACIONES)
 
     prefijo_completo = id_cliente + '_A'
-    max_num = _max_consecutivo_por_prefijo(df_alineaciones, 'id_alineacion', prefijo_completo)
+    max_num = max_consecutivo(SHEET_ALINEACIONES, 'id_alineacion', prefijo_completo)
 
     return f"{prefijo_completo}{max_num + 1:03d}"
 
@@ -728,10 +692,11 @@ def generar_id_movimiento(nit_cliente):
     Formato: {id_cliente}_M{3 dígitos}  → TR01_M001
     """
     id_cliente = obtener_id_cliente(nit_cliente)
-    df_movimientos = leer_hoja(SHEET_MOVIMIENTOS)
 
+    # Se consulta la tabla servicios (no la vista): así también cuentan los _M
+    # de tipos que la vista no muestra, como aprobacion_reencauche.
     prefijo_completo = id_cliente + '_M'
-    max_num = _max_consecutivo_por_prefijo(df_movimientos, 'id_movimiento', prefijo_completo)
+    max_num = max_consecutivo(SHEET_SERVICIOS, 'id_servicio', prefijo_completo)
 
     return f"{prefijo_completo}{max_num + 1:03d}"
 
@@ -1264,21 +1229,27 @@ def eliminar_corregir_datos():
                 col_btn1, col_btn2 = st.columns(2)
                 with col_btn1:
                     if st.button("💾 Guardar Cambios", key="guardar_vehiculo"):
-                        df_todos = leer_hoja(SHEET_VEHICULOS)
-                        df_todos.loc[df_todos['id_vehiculo'] == id_editar, 'marca'] = nueva_marca
-                        df_todos.loc[df_todos['id_vehiculo'] == id_editar, 'linea'] = nueva_linea
-                        df_todos.loc[df_todos['id_vehiculo'] == id_editar, 'tipologia'] = nueva_tipologia
-                        df_todos.loc[df_todos['id_vehiculo'] == id_editar, 'estado'] = nuevo_estado
-                        df_todos.loc[df_todos['id_vehiculo'] == id_editar, 'kilometraje_inicial'] = nuevo_km_inicial
-                        df_todos.loc[df_todos['id_vehiculo'] == id_editar, 'calculo_kms'] = nuevo_calculo
-                        escribir_hoja(SHEET_VEHICULOS, df_todos)
+                        try:
+                            actualizar_fila(SHEET_VEHICULOS, id_editar, {
+                            'marca': nueva_marca,
+                            'linea': nueva_linea,
+                            'tipologia': nueva_tipologia,
+                            'estado': nuevo_estado,
+                            'kilometraje_inicial': nuevo_km_inicial,
+                            'calculo_kms': nuevo_calculo,
+                        })
+                        except Exception as e:
+                            st.error(f"❌ No se pudo actualizar el vehículo: {e}")
+                            st.stop()
                         avisar_y_recargar('ed_vehiculo', "✅ Vehículo actualizado con éxito")
                 
                 with col_btn2:
                     if st.button("🗑️ Eliminar Vehículo", key="eliminar_vehiculo"):
-                        df_todos = leer_hoja(SHEET_VEHICULOS)
-                        df_todos = df_todos[df_todos['id_vehiculo'] != id_editar]
-                        escribir_hoja(SHEET_VEHICULOS, df_todos)
+                        try:
+                            eliminar_fila(SHEET_VEHICULOS, id_editar)
+                        except Exception as e:
+                            st.error(f"❌ No se pudo eliminar el vehículo: {e}")
+                            st.stop()
                         avisar_y_recargar('ed_vehiculo', "✅ Vehículo eliminado con éxito")
             else:
                 st.info("No tienes vehículos accesibles")
@@ -1321,15 +1292,19 @@ def eliminar_corregir_datos():
                 st.info("💡 Los costos/km se recalculan automáticamente al guardar cambios")
                 
                 if st.button("💾 Guardar Cambios", key="guardar_llanta"):
-                    df_todos = leer_hoja(SHEET_LLANTAS)
-                    df_todos.loc[df_todos['id_llanta'] == id_editar, 'marca_llanta'] = nueva_marca
-                    df_todos.loc[df_todos['id_llanta'] == id_editar, 'referencia'] = nueva_referencia
-                    df_todos.loc[df_todos['id_llanta'] == id_editar, 'dimension'] = nueva_dimension
-                    df_todos.loc[df_todos['id_llanta'] == id_editar, 'precio_vida1'] = precio_v1
-                    df_todos.loc[df_todos['id_llanta'] == id_editar, 'precio_vida2'] = precio_v2
-                    df_todos.loc[df_todos['id_llanta'] == id_editar, 'precio_vida3'] = precio_v3
-                    df_todos.loc[df_todos['id_llanta'] == id_editar, 'precio_vida4'] = precio_v4
-                    escribir_hoja(SHEET_LLANTAS, df_todos)
+                    try:
+                        actualizar_fila(SHEET_LLANTAS, id_editar, {
+                        'marca_llanta': nueva_marca,
+                        'referencia': nueva_referencia,
+                        'dimension': nueva_dimension,
+                        'precio_vida1': precio_v1,
+                        'precio_vida2': precio_v2,
+                        'precio_vida3': precio_v3,
+                        'precio_vida4': precio_v4,
+                    })
+                    except Exception as e:
+                        st.error(f"❌ No se pudo actualizar la llanta: {e}")
+                        st.stop()
                     
                     # Recalcular costos/km después de guardar
                     actualizar_costos_km_llanta(id_editar)
@@ -1337,9 +1312,11 @@ def eliminar_corregir_datos():
                     avisar_y_recargar('ed_llanta', "✅ Llanta actualizada con éxito")
                 
                 if st.button("🗑️ Eliminar Llanta", key="eliminar_llanta"):
-                    df_todos = leer_hoja(SHEET_LLANTAS)
-                    df_todos = df_todos[df_todos['id_llanta'] != id_editar]
-                    escribir_hoja(SHEET_LLANTAS, df_todos)
+                    try:
+                        eliminar_fila(SHEET_LLANTAS, id_editar)
+                    except Exception as e:
+                        st.error(f"❌ No se pudo eliminar la llanta: {e}")
+                        st.stop()
                     avisar_y_recargar('ed_llanta', "✅ Llanta eliminada con éxito")
             else:
                 st.info("No tienes llantas accesibles")
@@ -1410,19 +1387,24 @@ def eliminar_corregir_datos():
             with col_btn1:
                 if st.button("💾 Guardar Cambios", key="guardar_servicio", type="primary"):
                     # Actualizar los campos editables
-                    df_servicios.loc[df_servicios['id_servicio'] == id_servicio_editar, 'fecha'] = formatear_fecha_como(fecha_actual, nueva_fecha)
-                    df_servicios.loc[df_servicios['id_servicio'] == id_servicio_editar, 'kilometraje'] = nuevo_km
-                    df_servicios.loc[df_servicios['id_servicio'] == id_servicio_editar, 'profundidad_1'] = nueva_prof1
-                    df_servicios.loc[df_servicios['id_servicio'] == id_servicio_editar, 'profundidad_2'] = nueva_prof2
-                    df_servicios.loc[df_servicios['id_servicio'] == id_servicio_editar, 'profundidad_3'] = nueva_prof3
-                    df_servicios.loc[df_servicios['id_servicio'] == id_servicio_editar, 'balanceo'] = 'Sí' if edit_balanceo else 'No'
-                    df_servicios.loc[df_servicios['id_servicio'] == id_servicio_editar, 'reparacion'] = 'Sí' if edit_reparacion else 'No'
-                    df_servicios.loc[df_servicios['id_servicio'] == id_servicio_editar, 'despinche'] = 'Sí' if edit_despinche else 'No'
-                    df_servicios.loc[df_servicios['id_servicio'] == id_servicio_editar, 'regrabacion'] = 'Sí' if edit_regrabacion else 'No'
-                    df_servicios.loc[df_servicios['id_servicio'] == id_servicio_editar, 'torqueo'] = 'Sí' if edit_torqueo else 'No'
-                    df_servicios.loc[df_servicios['id_servicio'] == id_servicio_editar, 'comentario_fvu'] = nuevo_comentario
-
-                    escribir_hoja(SHEET_SERVICIOS, df_servicios)
+                    # UPDATE solo de este servicio (antes se reescribían todos los servicios)
+                    try:
+                        actualizar_fila(SHEET_SERVICIOS, id_servicio_editar, {
+                        'fecha': formatear_fecha_como(fecha_actual, nueva_fecha),
+                        'kilometraje': nuevo_km,
+                        'profundidad_1': nueva_prof1,
+                        'profundidad_2': nueva_prof2,
+                        'profundidad_3': nueva_prof3,
+                        'balanceo': 'Sí' if edit_balanceo else 'No',
+                        'reparacion': 'Sí' if edit_reparacion else 'No',
+                        'despinche': 'Sí' if edit_despinche else 'No',
+                        'regrabacion': 'Sí' if edit_regrabacion else 'No',
+                        'torqueo': 'Sí' if edit_torqueo else 'No',
+                        'comentario_fvu': nuevo_comentario,
+                    })
+                    except Exception as e:
+                        st.error(f"❌ No se pudo actualizar el servicio: {e}")
+                        st.stop()
 
                     # Recalcular costos si cambió el kilometraje
                     id_llanta_servicio = servicio.get('id_llanta')
@@ -1433,8 +1415,11 @@ def eliminar_corregir_datos():
 
             with col_btn2:
                 if st.button("🗑️ Eliminar Servicio", key="eliminar_servicio"):
-                    df_servicios = df_servicios[df_servicios['id_servicio'] != id_servicio_editar]
-                    escribir_hoja(SHEET_SERVICIOS, df_servicios)
+                    try:
+                        eliminar_fila(SHEET_SERVICIOS, id_servicio_editar)
+                    except Exception as e:
+                        st.error(f"❌ No se pudo eliminar el servicio: {e}")
+                        st.stop()
                     avisar_y_recargar('ed_servicio', "✅ Servicio eliminado con éxito")
 
             # Mostrar información de referencia
@@ -1571,25 +1556,34 @@ def eliminar_corregir_datos():
 
                 with col_btn1:
                     if st.button("💾 Guardar Cambios", key="guardar_movimiento", type="primary"):
-                        df_mov_todos = leer_hoja(SHEET_MOVIMIENTOS)
-                        df_mov_todos.loc[df_mov_todos['id_movimiento'] == id_mov_editar, 'tipo'] = nuevo_tipo
-                        df_mov_todos.loc[df_mov_todos['id_movimiento'] == id_mov_editar, 'vida'] = nueva_vida
-                        df_mov_todos.loc[df_mov_todos['id_movimiento'] == id_mov_editar, 'placa_vehiculo'] = nueva_placa
-                        df_mov_todos.loc[df_mov_todos['id_movimiento'] == id_mov_editar, 'posicion'] = nueva_posicion
-                        df_mov_todos.loc[df_mov_todos['id_movimiento'] == id_mov_editar, 'kilometraje'] = nuevo_km
-                        df_mov_todos.loc[df_mov_todos['id_movimiento'] == id_mov_editar, 'nueva_disponibilidad'] = nueva_disp
-                        df_mov_todos.loc[df_mov_todos['id_movimiento'] == id_mov_editar, 'marca_reencauche'] = nueva_marca_reenc
-                        df_mov_todos.loc[df_mov_todos['id_movimiento'] == id_mov_editar, 'ref_reencauche'] = nueva_ref_reenc
-                        df_mov_todos.loc[df_mov_todos['id_movimiento'] == id_mov_editar, 'precio_reencauche'] = nuevo_precio_reenc
-                        df_mov_todos.loc[df_mov_todos['id_movimiento'] == id_mov_editar, 'observaciones'] = nuevas_obs
-                        escribir_hoja(SHEET_MOVIMIENTOS, df_mov_todos)
+                        # UPDATE solo de este movimiento (fila de servicios). Antes se
+                        # reescribían todos los movimientos y se borraban los que la
+                        # vista no muestra (p. ej. aprobaciones de reencauche).
+                        try:
+                            actualizar_fila(SHEET_SERVICIOS, id_mov_editar, {
+                            'tipo_servicio': nuevo_tipo,
+                            'vida': nueva_vida,
+                            'placa_vehiculo': nueva_placa,
+                            'posicion': nueva_posicion,
+                            'kilometraje': nuevo_km,
+                            'nueva_disponibilidad': nueva_disp,
+                            'marca_reencauche': nueva_marca_reenc,
+                            'ref_reencauche': nueva_ref_reenc,
+                            'precio_reencauche': nuevo_precio_reenc,
+                            'observaciones': nuevas_obs,
+                        })
+                        except Exception as e:
+                            st.error(f"❌ No se pudo actualizar el movimiento: {e}")
+                            st.stop()
                         avisar_y_recargar('ed_movimiento', "✅ Movimiento actualizado con éxito")
 
                 with col_btn2:
                     if st.button("🗑️ Eliminar Movimiento", key="eliminar_movimiento"):
-                        df_mov_todos = leer_hoja(SHEET_MOVIMIENTOS)
-                        df_mov_todos = df_mov_todos[df_mov_todos['id_movimiento'] != id_mov_editar]
-                        escribir_hoja(SHEET_MOVIMIENTOS, df_mov_todos)
+                        try:
+                            eliminar_fila(SHEET_MOVIMIENTOS, id_mov_editar)
+                        except Exception as e:
+                            st.error(f"❌ No se pudo eliminar el movimiento: {e}")
+                            st.stop()
                         avisar_y_recargar('ed_movimiento', "✅ Movimiento eliminado con éxito")
 
                 # Mostrar información de referencia
@@ -1773,7 +1767,8 @@ def ver_llantas_disponibles():
                     elif len(llantas_seleccionadas) == 0:
                         st.error("⚠️ Debes seleccionar al menos una llanta")
                     else:
-                        df_todos = leer_hoja(SHEET_LLANTAS)
+                        # Solo las llantas seleccionadas (filtrado en el servidor)
+                        df_todos = leer_filtrado(SHEET_LLANTAS, in_=('id_llanta', llantas_seleccionadas))
                         aprobadas = 0
 
                         for id_llanta in llantas_seleccionadas:
@@ -1800,6 +1795,13 @@ def ver_llantas_disponibles():
                             df_todos.loc[df_todos['id_llanta'] == id_llanta, 'disponibilidad'] = 'recambio'
                             df_todos.loc[df_todos['id_llanta'] == id_llanta, 'fecha_modificacion'] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
+                            # Guardar SOLO esta llanta (antes se reescribía la tabla completa)
+                            try:
+                                guardar_filas(SHEET_LLANTAS, df_todos[df_todos['id_llanta'] == id_llanta])
+                            except Exception as e:
+                                st.error(f"❌ No se pudo aprobar la llanta {id_llanta}: {e}")
+                                st.stop()
+
                             # Crear movimiento de aprobación de reencauche
                             crear_movimiento(
                                 id_llanta=id_llanta,
@@ -1807,11 +1809,11 @@ def ver_llantas_disponibles():
                                 vida=vida_nueva,
                                 marca_reencauche=marca_reencauche,
                                 ref_reencauche=referencia_reencauche,
-                                precio_reencauche=precio_reencauche
+                                precio_reencauche=precio_reencauche,
+                                nit_cliente=llanta_row.get('nit_cliente', '')
                             )
                             aprobadas += 1
 
-                        escribir_hoja(SHEET_LLANTAS, df_todos)
                         avisar_y_recargar('aprob_reencauche', f"✅ {aprobadas} llantas aprobadas - Marca: {marca_reencauche}, Ref: {referencia_reencauche}, Precio: ${precio_reencauche:,.0f}")
             else:
                 st.info("✨ No hay llantas pendientes de aprobación de reencauche")
@@ -1977,12 +1979,18 @@ def ver_llantas_disponibles():
                     if precio_masivo <= 0:
                         st.error("⚠️ Debes ingresar un precio mayor a cero")
                     else:
-                        df_todos = leer_hoja_fresco(SHEET_LLANTAS)
-                        mascara = df_todos['id_llanta'].astype(str).isin(ids_seleccionados)
-                        df_todos.loc[mascara, col_precio_sel] = precio_masivo
-                        df_todos.loc[mascara, 'fecha_modificacion'] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        df_todos = recalcular_costos_km_lote(df_todos, leer_hoja(SHEET_SERVICIOS), ids_seleccionados)
-                        escribir_hoja(SHEET_LLANTAS, df_todos)
+                        # Solo las llantas seleccionadas y sus servicios (filtrado en el servidor)
+                        df_todos = leer_filtrado(SHEET_LLANTAS, in_=('id_llanta', ids_seleccionados))
+                        df_todos[col_precio_sel] = precio_masivo
+                        df_todos['fecha_modificacion'] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                        srv_sel = leer_filtrado(SHEET_SERVICIOS, 'id_servicio,id_llanta,vida,kilometraje',
+                                                in_=('id_llanta', ids_seleccionados))
+                        df_todos = recalcular_costos_km_lote(df_todos, srv_sel, ids_seleccionados)
+                        try:
+                            guardar_filas(SHEET_LLANTAS, df_todos)
+                        except Exception as e:
+                            st.error(f"❌ No se pudieron guardar los precios: {e}")
+                            st.stop()
                         avisar_y_recargar('precios', f"✅ Precio vida {vida_precio} de ${precio_masivo:,.0f} asignado a {len(ids_seleccionados)} llantas")
 
             # ---------- EDICIÓN INDIVIDUAL ----------
@@ -2025,14 +2033,22 @@ def ver_llantas_disponibles():
                     if cambiadas.empty:
                         st.info("No hay cambios de precio para guardar")
                     else:
-                        df_todos = leer_hoja_fresco(SHEET_LLANTAS)
+                        # Solo las llantas cambiadas y sus servicios (filtrado en el servidor)
+                        ids_cambiadas = cambiadas['id_llanta'].astype(str).tolist()
+                        df_todos = leer_filtrado(SHEET_LLANTAS, in_=('id_llanta', ids_cambiadas))
                         for _, row in cambiadas.iterrows():
                             mascara = df_todos['id_llanta'] == row['id_llanta']
                             for col in cols_editables:
                                 df_todos.loc[mascara, col] = row[col]
                             df_todos.loc[mascara, 'fecha_modificacion'] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        df_todos = recalcular_costos_km_lote(df_todos, leer_hoja(SHEET_SERVICIOS), cambiadas['id_llanta'].astype(str).tolist())
-                        escribir_hoja(SHEET_LLANTAS, df_todos)
+                        srv_sel = leer_filtrado(SHEET_SERVICIOS, 'id_servicio,id_llanta,vida,kilometraje',
+                                                in_=('id_llanta', ids_cambiadas))
+                        df_todos = recalcular_costos_km_lote(df_todos, srv_sel, ids_cambiadas)
+                        try:
+                            guardar_filas(SHEET_LLANTAS, df_todos)
+                        except Exception as e:
+                            st.error(f"❌ No se pudieron guardar los precios: {e}")
+                            st.stop()
                         avisar_y_recargar('precios', f"✅ Precios actualizados en {len(cambiadas)} llantas")
 
 # Continuará en la siguiente parte debido a límite de caracteres...
@@ -2228,7 +2244,9 @@ def crear_vehiculos():
                 st.error("Debes completar todos los campos obligatorios")
             else:
                 # Leer datos frescos SIN caché para verificar duplicados
-                df_vehiculos = leer_hoja_fresco(SHEET_VEHICULOS)
+                # Verificar duplicado consultando solo esa placa en el servidor
+                df_vehiculos = leer_filtrado(SHEET_VEHICULOS, 'id_vehiculo,placa_vehiculo',
+                                             eq={'placa_vehiculo': str(placa_vehiculo)})
 
                 if existe_valor(df_vehiculos, 'placa_vehiculo', placa_vehiculo):
                     st.error("Esta placa ya está registrada")
@@ -2236,7 +2254,7 @@ def crear_vehiculos():
                     # Generar ID único para el vehículo
                     id_vehiculo = generar_id_unico(cliente_seleccionado, tipo='vehiculo')
 
-                    nuevo_vehiculo = pd.DataFrame([{
+                    nuevo_vehiculo = [{
                         'id_vehiculo': id_vehiculo,
                         'nit_cliente': cliente_seleccionado,
                         'marca': marca,
@@ -2248,13 +2266,16 @@ def crear_vehiculos():
                         'kilometraje_inicial': kilometraje_inicial,
                         'calculo_kms': calculo_kms,
                         'fecha_creacion': datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                    }])
-                    
-                    df_vehiculos = pd.concat([df_vehiculos, nuevo_vehiculo], ignore_index=True)
-                    resultado = escribir_hoja(SHEET_VEHICULOS, df_vehiculos)
-                    if resultado is None:
-                        st.error("❌ No se pudo guardar el vehículo. Revisa los logs.")
-                    else:
+                    }]
+
+                    # INSERT de una sola fila (antes se reescribía la tabla completa)
+                    try:
+                        insertar_filas(SHEET_VEHICULOS, nuevo_vehiculo)
+                        guardado = True
+                    except Exception as e:
+                        guardado = False
+                        st.error(f"❌ No se pudo guardar el vehículo: {e}")
+                    if guardado:
                         avisar_y_recargar('vehiculo', f"✅ Vehículo {placa_vehiculo} creado con éxito - ID: **{id_vehiculo}**",
                                           limpiar=['veh_id_usuario', 'veh_placa', 'veh_km_inicial'])
       
@@ -2401,7 +2422,9 @@ def crear_llantas():
 
         if st.button("💾 Registrar Llanta", type="primary"):
             # Leer datos frescos SIN caché para verificar duplicados
-            df_llantas = leer_hoja_fresco(SHEET_LLANTAS)
+            # Solo los IDs de llantas de este cliente (filtrado en el servidor)
+            df_llantas = leer_filtrado(SHEET_LLANTAS, 'id_llanta,nit_cliente',
+                                       eq={'nit_cliente': str(cliente_seleccionado)})
             id_usuario_limpio = id_llanta_usuario.strip() if id_llanta_usuario else ''
             repetida = None
             if id_usuario_limpio and not df_llantas.empty:
@@ -2422,7 +2445,7 @@ def crear_llantas():
                 if id_llanta_usuario and id_llanta_usuario.strip():
                     id_llanta = f"{id_llanta}_{id_llanta_usuario.strip()}"
 
-                nueva_llanta = pd.DataFrame([{
+                nueva_llanta = [{
                     'id_llanta': id_llanta,
                     'nit_cliente': str(cliente_seleccionado),
                     'marca_llanta': marca_llanta,
@@ -2449,10 +2472,14 @@ def crear_llantas():
                     'costo_km_vida4': 0,
                     'fecha_creacion': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                     'fecha_modificacion': datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                }])
+                }]
 
-                df_llantas = pd.concat([df_llantas, nueva_llanta], ignore_index=True)
-                escribir_hoja(SHEET_LLANTAS, df_llantas)
+                # INSERT de una sola fila (antes se reescribía la tabla completa)
+                try:
+                    insertar_filas(SHEET_LLANTAS, nueva_llanta)
+                except Exception as e:
+                    st.error(f"❌ No se pudo crear la llanta: {e}")
+                    st.stop()
                 avisar_y_recargar('llanta', f"✅ Llanta creada con éxito - ID: **{id_llanta}**",
                                   limpiar=['llanta_id_usuario'])
     
@@ -2614,17 +2641,21 @@ def montaje_llantas(embedded=False):
         elif kilometraje <= 0:
             st.error("Debes ingresar el kilometraje actual del vehículo")
         else:
-            df_llantas = leer_hoja_fresco(SHEET_LLANTAS)
+            # Re-verificar con datos frescos, leyendo solo lo necesario
+            llanta_fresca = leer_registro(SHEET_LLANTAS, id_llanta)
+            if llanta_fresca is None:
+                st.error(f"⚠️ No se encontró la llanta **{id_llanta}**.")
+                st.stop()
+            disp_fresca = llanta_fresca.get('disponibilidad', '')
+            if not (disp_fresca in ('llanta_nueva', 'recambio') or
+                    (disp_fresca == 'reencauche' and llanta_fresca.get('estado_reencauche', '') == 'aprobado')):
+                st.error(f"⚠️ La llanta **{id_llanta}** ya no está disponible (estado actual: {disp_fresca}). No se puede montar.")
+                st.stop()
 
-            # Re-verificar ocupación con datos frescos antes de montar
-            col_placa_fresh = 'placa_actual' if 'placa_actual' in df_llantas.columns else 'placa_vehiculo'
-            col_pos_fresh = 'posicion_actual' if 'posicion_actual' in df_llantas.columns else 'pos_final'
-            llantas_fresh = df_llantas[
-                (df_llantas['disponibilidad'] == 'al_piso') &
-                (df_llantas[col_placa_fresh].astype(str) == str(placa_vehiculo))
-            ]
+            llantas_fresh = leer_filtrado(SHEET_LLANTAS, 'id_llanta,posicion_actual',
+                                          eq={'disponibilidad': 'al_piso', 'placa_actual': str(placa_vehiculo)})
             for _, row_f in llantas_fresh.iterrows():
-                pos_raw_f = row_f.get(col_pos_fresh, '')
+                pos_raw_f = row_f.get('posicion_actual', '')
                 try:
                     p_f = str(int(float(pos_raw_f)))
                 except (ValueError, TypeError):
@@ -2634,21 +2665,25 @@ def montaje_llantas(embedded=False):
                     st.stop()
 
             # Obtener vida actual de la llanta
-            vida_actual = df_llantas.loc[df_llantas['id_llanta'] == id_llanta, 'vida_actual'].values[0] if 'vida_actual' in df_llantas.columns else 1
+            vida_actual = llanta_fresca.get('vida_actual', 1)
             vida_actual = int(vida_actual) if pd.notna(vida_actual) else 1
 
-            # Actualizar datos en hoja llantas (nuevos nombres de columnas)
-            df_llantas.loc[df_llantas['id_llanta'] == id_llanta, 'disponibilidad'] = 'al_piso'
-            df_llantas.loc[df_llantas['id_llanta'] == id_llanta, 'placa_actual'] = placa_vehiculo
-            df_llantas.loc[df_llantas['id_llanta'] == id_llanta, 'posicion_actual'] = posicion
-            df_llantas.loc[df_llantas['id_llanta'] == id_llanta, 'estado_reencauche'] = ''
-            df_llantas.loc[df_llantas['id_llanta'] == id_llanta, 'km_ultimo_montaje'] = kilometraje
-            df_llantas.loc[df_llantas['id_llanta'] == id_llanta, 'fecha_modificacion'] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            # Actualizar SOLO esta llanta (antes se reescribía la tabla completa)
+            try:
+                actualizar_fila(SHEET_LLANTAS, id_llanta, {
+                    'disponibilidad': 'al_piso',
+                    'placa_actual': placa_vehiculo,
+                    'posicion_actual': posicion,
+                    'estado_reencauche': '',
+                    'km_ultimo_montaje': kilometraje,
+                    'fecha_modificacion': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                })
+            except Exception as e:
+                st.error(f"❌ No se pudo montar la llanta: {e}")
+                st.stop()
 
-            escribir_hoja(SHEET_LLANTAS, df_llantas)
-
-            # Crear movimiento de montaje
-            crear_movimiento(
+            # Crear movimiento de montaje (_M: historial de movimientos)
+            if not crear_movimiento(
                 id_llanta=id_llanta,
                 tipo='montaje',
                 vida=vida_actual,
@@ -2657,26 +2692,18 @@ def montaje_llantas(embedded=False):
                 kilometraje=kilometraje,
                 orden_trabajo=orden_trabajo,
                 planilla=planilla,
-                operario=operario
-            )
+                operario=operario,
+                nit_cliente=nit_cliente_vehiculo
+            ):
+                st.stop()
 
-            # Crear registro en servicios para el montaje
-            df_servicios = leer_hoja(SHEET_SERVICIOS)
-            df_vehiculos_srv = leer_hoja(SHEET_VEHICULOS)
-
-            # Obtener datos del vehículo
-            vehiculo_data = df_vehiculos_srv[df_vehiculos_srv['placa_vehiculo'] == placa_vehiculo].iloc[0]
-            frente = vehiculo_data.get('frente', 'General')
-            tipologia = vehiculo_data.get('tipologia', '')
-
-            # Obtener datos de la llanta
-            llanta_data = df_llantas[df_llantas['id_llanta'] == id_llanta].iloc[0]
-            disponibilidad_anterior = llanta_data.get('disponibilidad', 'llanta_nueva')
+            # Crear registro en servicios para el montaje (_S: historial de servicios)
+            tipologia = vehiculo_seleccionado.iloc[0].get('tipologia', '') if not vehiculo_seleccionado.empty else ''
 
             # Generar ID de servicio
             id_servicio = generar_id_servicio(nit_cliente_vehiculo)
 
-            nuevo_servicio = pd.DataFrame([{
+            nuevo_servicio = {
                 'id_servicio': id_servicio,
                 'orden_trabajo': orden_trabajo,
                 'planilla': planilla,
@@ -2705,10 +2732,14 @@ def montaje_llantas(embedded=False):
                 'operario': operario,
                 'usuario_registro': st.session_state['usuario'],
                 'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            }])
+            }
 
-            df_servicios = pd.concat([df_servicios, nuevo_servicio], ignore_index=True)
-            escribir_hoja(SHEET_SERVICIOS, df_servicios)
+            # INSERT de una sola fila (antes se reescribían todos los servicios)
+            try:
+                insertar_filas(SHEET_SERVICIOS, [nuevo_servicio])
+            except Exception as e:
+                st.error(f"❌ La llanta quedó montada y el movimiento registrado, pero no se pudo guardar el servicio de montaje: {e}")
+                st.stop()
 
             avisar_y_recargar(
                 'montaje',
@@ -2857,23 +2888,19 @@ def registrar_servicios(embedded=False):
             st.error("⚠️ La llanta no tiene posición asignada. Asígnala en la pestaña Rotación Completa antes de registrar el servicio")
             st.stop()
 
-        df_servicios = leer_hoja(SHEET_SERVICIOS)
-        df_llantas = leer_hoja_fresco(SHEET_LLANTAS)
-        df_vehiculos = leer_hoja(SHEET_VEHICULOS)
-
-        llanta_data = df_llantas[df_llantas['id_llanta'] == id_llanta]
-        if llanta_data.empty:
+        # Solo la llanta y su vehículo (filtrado en el servidor)
+        llanta_data = leer_registro(SHEET_LLANTAS, id_llanta)
+        if llanta_data is None:
             st.error("No se encontró la llanta seleccionada")
             st.stop()
 
-        llanta_data = llanta_data.iloc[0]
         placa = llanta_data.get('placa_actual', llanta_data.get('placa_vehiculo', ''))
         nit_cliente = llanta_data['nit_cliente']
         posicion = pos_prefill
         vida = llanta_data.get('vida_actual', llanta_data.get('vida', 1))
         disponibilidad = llanta_data.get('disponibilidad', '')
 
-        vehiculo_match = df_vehiculos[df_vehiculos['placa_vehiculo'] == placa]
+        vehiculo_match = leer_filtrado(SHEET_VEHICULOS, eq={'placa_vehiculo': str(placa)})
         if vehiculo_match.empty:
             frente = 'General'
             tipologia = ''
@@ -2894,7 +2921,7 @@ def registrar_servicios(embedded=False):
         if inspeccion: tipos_servicio.append('Inspección')
         tipo_servicio = ', '.join(tipos_servicio) if tipos_servicio else 'Inspección'
 
-        nuevo_servicio = pd.DataFrame([{
+        nuevo_servicio = {
             'id_servicio': id_servicio,
             'orden_trabajo': orden_trabajo,
             'planilla': planilla,
@@ -2923,21 +2950,29 @@ def registrar_servicios(embedded=False):
             'operario': operario,
             'usuario_registro': st.session_state['usuario'],
             'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-        }])
+        }
 
-        df_servicios = pd.concat([df_servicios, nuevo_servicio], ignore_index=True)
-        escribir_hoja(SHEET_SERVICIOS, df_servicios)
+        # INSERT de una sola fila (antes se reescribían todos los servicios)
+        try:
+            insertar_filas(SHEET_SERVICIOS, [nuevo_servicio])
+        except Exception as e:
+            st.error(f"❌ No se pudo registrar el servicio: {e}")
+            st.stop()
 
         # Actualizar regrabaciones si aplica (la posición no se modifica desde servicios)
         regrabaciones_nuevo = None
         if regrabacion:
-            df_llantas_update = leer_hoja_fresco(SHEET_LLANTAS)
-            df_llantas_update.loc[df_llantas_update['id_llanta'] == id_llanta, 'fecha_modificacion'] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            regrabaciones_actual = df_llantas_update.loc[df_llantas_update['id_llanta'] == id_llanta, 'total_regrabaciones'].values
-            regrabaciones_actual = int(regrabaciones_actual[0]) if len(regrabaciones_actual) > 0 and pd.notna(regrabaciones_actual[0]) else 0
+            regrabaciones_actual = pd.to_numeric(llanta_data.get('total_regrabaciones', 0), errors='coerce')
+            regrabaciones_actual = int(regrabaciones_actual) if pd.notna(regrabaciones_actual) else 0
             regrabaciones_nuevo = regrabaciones_actual + 1
-            df_llantas_update.loc[df_llantas_update['id_llanta'] == id_llanta, 'total_regrabaciones'] = regrabaciones_nuevo
-            escribir_hoja(SHEET_LLANTAS, df_llantas_update)
+            try:
+                actualizar_fila(SHEET_LLANTAS, id_llanta, {
+                    'total_regrabaciones': regrabaciones_nuevo,
+                    'fecha_modificacion': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                })
+            except Exception as e:
+                st.error(f"❌ El servicio {id_servicio} quedó registrado, pero no se pudo actualizar el total de regrabaciones: {e}")
+                st.stop()
 
         # ACTUALIZAR COSTOS/KM AUTOMÁTICAMENTE
         actualizar_costos_km_llanta(id_llanta)
@@ -3192,10 +3227,13 @@ def desmontaje_llantas(embedded=False):
         elif nueva_disponibilidad == 'FVU' and not razon_fvu:
             st.error("Debes especificar la razón del desecho")
         else:
-            df_llantas = leer_hoja(SHEET_LLANTAS)
+            # Leer solo esta llanta, con datos frescos
+            llanta_data = leer_registro(SHEET_LLANTAS, id_llanta)
+            if llanta_data is None or llanta_data.get('disponibilidad', '') != 'al_piso':
+                st.error(f"⚠️ La llanta **{id_llanta}** ya no está montada. Recarga la página.")
+                st.stop()
 
             # Calcular kilómetros recorridos y sumar a kilometros_totales
-            llanta_data = df_llantas[df_llantas['id_llanta'] == id_llanta].iloc[0]
             km_ultimo_montaje = float(llanta_data.get('km_ultimo_montaje', 0)) if pd.notna(llanta_data.get('km_ultimo_montaje', 0)) else 0
             kilometros_totales_actual = float(llanta_data.get('kilometros_totales', 0)) if pd.notna(llanta_data.get('kilometros_totales', 0)) else 0
 
@@ -3204,30 +3242,37 @@ def desmontaje_llantas(embedded=False):
             nuevo_total_km = kilometros_totales_actual + km_recorridos
 
             # Limpiar placa y posición actuales
-            df_llantas.loc[df_llantas['id_llanta'] == id_llanta, 'placa_actual'] = ''
-            df_llantas.loc[df_llantas['id_llanta'] == id_llanta, 'posicion_actual'] = ''
-            df_llantas.loc[df_llantas['id_llanta'] == id_llanta, 'kilometros_totales'] = nuevo_total_km
-            df_llantas.loc[df_llantas['id_llanta'] == id_llanta, 'fecha_modificacion'] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            cambios_llanta = {
+                'placa_actual': '',
+                'posicion_actual': '',
+                'kilometros_totales': nuevo_total_km,
+                'fecha_modificacion': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            }
 
             observaciones = ''
             if nueva_disponibilidad == 'reencauche':
-                df_llantas.loc[df_llantas['id_llanta'] == id_llanta, 'disponibilidad'] = 'reencauche'
-                df_llantas.loc[df_llantas['id_llanta'] == id_llanta, 'estado_reencauche'] = 'condicionada_planta'
+                cambios_llanta['disponibilidad'] = 'reencauche'
+                cambios_llanta['estado_reencauche'] = 'condicionada_planta'
                 mensaje = f"✅ Llanta ID {id_llanta} desmontada. Estado: REENCAUCHE - Condicionada en planta"
             elif nueva_disponibilidad == 'FVU':
-                df_llantas.loc[df_llantas['id_llanta'] == id_llanta, 'disponibilidad'] = 'FVU'
-                df_llantas.loc[df_llantas['id_llanta'] == id_llanta, 'estado_reencauche'] = ''
+                cambios_llanta['disponibilidad'] = 'FVU'
+                cambios_llanta['estado_reencauche'] = ''
                 observaciones = f"FVU: {razon_fvu}"
                 mensaje = f"✅ Llanta ID {id_llanta} desmontada. Estado: FVU (Fin de vida útil)"
             else:
-                df_llantas.loc[df_llantas['id_llanta'] == id_llanta, 'disponibilidad'] = 'recambio'
-                df_llantas.loc[df_llantas['id_llanta'] == id_llanta, 'estado_reencauche'] = ''
+                cambios_llanta['disponibilidad'] = 'recambio'
+                cambios_llanta['estado_reencauche'] = ''
                 mensaje = f"✅ Llanta ID {id_llanta} desmontada. Estado: RECAMBIO (Disponible)"
 
-            escribir_hoja(SHEET_LLANTAS, df_llantas)
+            # Actualizar SOLO esta llanta (antes se reescribía la tabla completa)
+            try:
+                actualizar_fila(SHEET_LLANTAS, id_llanta, cambios_llanta)
+            except Exception as e:
+                st.error(f"❌ No se pudo desmontar la llanta: {e}")
+                st.stop()
 
-            # Crear movimiento de desmontaje
-            crear_movimiento(
+            # Crear movimiento de desmontaje (_M: historial de movimientos)
+            if not crear_movimiento(
                 id_llanta=id_llanta,
                 tipo='desmontaje',
                 vida=vida_actual,
@@ -3238,22 +3283,20 @@ def desmontaje_llantas(embedded=False):
                 observaciones=observaciones,
                 orden_trabajo=orden_trabajo,
                 planilla=planilla,
-                operario=operario
-            )
+                operario=operario,
+                nit_cliente=nit_cliente_llanta
+            ):
+                st.stop()
 
-            # Crear registro en servicios para el desmontaje
-            df_servicios = leer_hoja(SHEET_SERVICIOS)
-            df_vehiculos_srv = leer_hoja(SHEET_VEHICULOS)
-
-            # Obtener datos del vehículo
-            vehiculo_srv = df_vehiculos_srv[df_vehiculos_srv['placa_vehiculo'] == placa_actual]
-            frente = vehiculo_srv.iloc[0].get('frente', 'General') if not vehiculo_srv.empty else 'General'
+            # Crear registro en servicios para el desmontaje (_S: historial de servicios)
+            vehiculo_srv = leer_filtrado(SHEET_VEHICULOS, 'placa_vehiculo,tipologia',
+                                         eq={'placa_vehiculo': str(placa_actual)})
             tipologia = vehiculo_srv.iloc[0].get('tipologia', '') if not vehiculo_srv.empty else ''
 
             # Generar ID de servicio
             id_servicio = generar_id_servicio(nit_cliente_llanta)
 
-            nuevo_servicio = pd.DataFrame([{
+            nuevo_servicio = {
                 'id_servicio': id_servicio,
                 'orden_trabajo': orden_trabajo,
                 'planilla': planilla,
@@ -3282,10 +3325,14 @@ def desmontaje_llantas(embedded=False):
                 'operario': operario,
                 'usuario_registro': st.session_state['usuario'],
                 'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            }])
+            }
 
-            df_servicios = pd.concat([df_servicios, nuevo_servicio], ignore_index=True)
-            escribir_hoja(SHEET_SERVICIOS, df_servicios)
+            # INSERT de una sola fila (antes se reescribían todos los servicios)
+            try:
+                insertar_filas(SHEET_SERVICIOS, [nuevo_servicio])
+            except Exception as e:
+                st.error(f"❌ La llanta quedó desmontada y el movimiento registrado, pero no se pudo guardar el servicio de desmontaje: {e}")
+                st.stop()
 
             avisar_y_recargar(
                 'desmontaje',
@@ -3382,14 +3429,12 @@ def registrar_alineacion(embedded=False):
             operario = st.text_input("👷 Operario", placeholder="No hay operarios asignados a este cliente", key="alineacion_operario_txt")
 
         if st.button("💾 Registrar Alineación", type="primary", key="btn_registrar_alineacion"):
-            df_alineaciones = leer_hoja(SHEET_ALINEACIONES)
-
             nit_cliente = vehiculo_data['nit_cliente']
 
             # Generar ID de alineación con formato id_cliente
             nuevo_id = generar_id_alineacion(nit_cliente)
 
-            nueva_alineacion = pd.DataFrame([{
+            nueva_alineacion = [{
                 'id_alineacion': nuevo_id,
                 'orden_trabajo': orden_trabajo,
                 'planilla': planilla,
@@ -3401,10 +3446,14 @@ def registrar_alineacion(embedded=False):
                 'operario': operario,
                 'usuario_registro': st.session_state['usuario'],
                 'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            }])
+            }]
 
-            df_alineaciones = pd.concat([df_alineaciones, nueva_alineacion], ignore_index=True)
-            escribir_hoja(SHEET_ALINEACIONES, df_alineaciones)
+            # INSERT de una sola fila (antes se reescribía la tabla completa)
+            try:
+                insertar_filas(SHEET_ALINEACIONES, nueva_alineacion)
+            except Exception as e:
+                st.error(f"❌ No se pudo registrar la alineación: {e}")
+                st.stop()
 
             avisar_y_recargar('alineacion', f"✅ Alineación {nuevo_id} registrada para el vehículo {placa_vehiculo}",
                               limpiar=['alineacion_placa', 'alineacion_km', 'alineacion_obs'])
@@ -3586,41 +3635,45 @@ def rotacion_completa():
         if kilometraje <= 0:
             st.error("Debes ingresar el kilometraje actual del vehículo")
         else:
-            df_llantas_update = leer_hoja(SHEET_LLANTAS)
-            df_servicios = leer_hoja(SHEET_SERVICIOS)
-
-            frente = vehiculo_data.get('frente', 'General')
             tipologia = vehiculo_data.get('tipologia', '')
 
             llantas_rotadas = []
             for id_ll, nueva_pos in nuevas_posiciones.items():
                 pos_anterior = posiciones_actuales[id_ll]
                 if nueva_pos != pos_anterior:
-                    # Actualizar posición en tabla de llantas
-                    df_llantas_update.loc[df_llantas_update['id_llanta'].astype(str) == id_ll, 'posicion_actual'] = nueva_pos
-                    df_llantas_update.loc[df_llantas_update['id_llanta'].astype(str) == id_ll, 'fecha_modificacion'] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                     llantas_rotadas.append({
                         'id_llanta': id_ll,
                         'pos_anterior': pos_anterior,
                         'pos_nueva': nueva_pos
                     })
 
-            escribir_hoja(SHEET_LLANTAS, df_llantas_update)
+            # Actualizar SOLO las llantas rotadas (antes se reescribía la tabla completa)
+            try:
+                for ll_rot in llantas_rotadas:
+                    actualizar_fila(SHEET_LLANTAS, ll_rot['id_llanta'], {
+                        'posicion_actual': ll_rot['pos_nueva'],
+                        'fecha_modificacion': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    })
+            except Exception as e:
+                st.error(f"❌ No se pudo completar la rotación: {e}")
+                st.stop()
 
             # Crear un registro de servicio por cada llanta rotada.
-            # El consecutivo se calcula sobre df_servicios (que ya incluye las filas nuevas)
-            # para que cada llanta reciba un ID distinto.
+            # El máximo actual se consulta una vez en el servidor y se va
+            # incrementando para que cada llanta reciba un ID distinto.
             prefijo_servicio = obtener_id_cliente(nit_cliente) + '_S'
+            consecutivo = max_consecutivo(SHEET_SERVICIOS, 'id_servicio', prefijo_servicio)
+            nuevos_servicios = []
             for ll_rot in llantas_rotadas:
-                consecutivo = _max_consecutivo_por_prefijo(df_servicios, 'id_servicio', prefijo_servicio) + 1
+                consecutivo += 1
                 id_servicio = f"{prefijo_servicio}{consecutivo:04d}"
 
                 # Obtener vida actual
-                llanta_row = df_llantas_update[df_llantas_update['id_llanta'].astype(str) == ll_rot['id_llanta']]
+                llanta_row = llantas_vehiculo[llantas_vehiculo['id_llanta'].astype(str) == ll_rot['id_llanta']]
                 vida = int(llanta_row['vida_actual'].values[0]) if not llanta_row.empty and 'vida_actual' in llanta_row.columns and pd.notna(llanta_row['vida_actual'].values[0]) else 1
                 ll_rot['vida'] = vida
 
-                nuevo_servicio = pd.DataFrame([{
+                nuevos_servicios.append({
                     'id_servicio': id_servicio,
                     'orden_trabajo': orden_trabajo,
                     'planilla': planilla,
@@ -3649,11 +3702,14 @@ def rotacion_completa():
                     'operario': operario,
                     'usuario_registro': st.session_state['usuario'],
                     'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                }])
+                })
 
-                df_servicios = pd.concat([df_servicios, nuevo_servicio], ignore_index=True)
-
-            escribir_hoja(SHEET_SERVICIOS, df_servicios)
+            # INSERT solo de las filas nuevas (antes se reescribían todos los servicios)
+            try:
+                insertar_filas(SHEET_SERVICIOS, nuevos_servicios)
+            except Exception as e:
+                st.error(f"❌ Las posiciones quedaron actualizadas, pero no se pudieron guardar los servicios de rotación: {e}")
+                st.stop()
 
             # Crear movimientos de rotación
             for ll_rot in llantas_rotadas:
@@ -3667,7 +3723,8 @@ def rotacion_completa():
                     observaciones=f"Rotación: {ll_rot['pos_anterior']} → {ll_rot['pos_nueva']}",
                     orden_trabajo=orden_trabajo,
                     planilla=planilla,
-                    operario=operario
+                    operario=operario,
+                    nit_cliente=nit_cliente
                 )
 
             resumen = " | ".join([f"{ll['id_llanta']}: {ll['pos_anterior']}→{ll['pos_nueva']}" for ll in llantas_rotadas])
