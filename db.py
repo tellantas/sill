@@ -111,25 +111,53 @@ def _select_all(sb: Client, table_name: str, columns: str = "*", filtro=None) ->
     return filas
 
 
+# Tablas pequeñas que se leen en casi cada pantalla: se guardan en caché
+# (compartida entre usuarios) y la caché se borra en cuanto la app escribe
+# en cualquiera de ellas. Llantas y servicios NO se guardan en caché: son
+# grandes y se consultan filtradas con leer_filtrado.
+_TABLAS_EN_CACHE = {"clientes", "usuarios", "vehiculos"}
+_CACHE_TTL = 120  # segundos (cambios hechos fuera de la app tardan como máximo esto en verse)
+
+
+def _leer_tabla(nombre_hoja: str) -> pd.DataFrame:
+    """Lee una tabla/vista completa. Lanza la excepción si falla."""
+    sb = get_supabase_client()
+    table_name = TABLE_MAP.get(nombre_hoja, nombre_hoja)
+    data = _select_all(sb, table_name)
+    if not data:
+        return pd.DataFrame()
+    return _postprocess(pd.DataFrame(data), nombre_hoja)
+
+
+@st.cache_data(ttl=_CACHE_TTL, show_spinner=False)
+def _leer_tabla_cache(nombre_hoja: str) -> pd.DataFrame:
+    return _leer_tabla(nombre_hoja)
+
+
+def _invalidar_cache(nombre_hoja: str) -> None:
+    """Borra la caché si se escribió en una tabla que está en caché."""
+    if TABLE_MAP.get(nombre_hoja, nombre_hoja) in _TABLAS_EN_CACHE or nombre_hoja in _TABLAS_EN_CACHE:
+        _leer_tabla_cache.clear()
+
+
 def leer_hoja(nombre_hoja: str) -> pd.DataFrame:
-    """Lee una tabla/vista de Supabase y retorna un DataFrame."""
+    """Lee una tabla/vista de Supabase y retorna un DataFrame (con caché para tablas pequeñas)."""
     try:
-        sb = get_supabase_client()
-        table_name = TABLE_MAP.get(nombre_hoja, nombre_hoja)
-        data = _select_all(sb, table_name)
-        if not data:
-            return pd.DataFrame()
-        df = pd.DataFrame(data)
-        df = _postprocess(df, nombre_hoja)
-        return df
+        if nombre_hoja in _TABLAS_EN_CACHE:
+            return _leer_tabla_cache(nombre_hoja)
+        return _leer_tabla(nombre_hoja)
     except Exception as e:
         st.error(f"Error leyendo {nombre_hoja}: {str(e)}")
         return pd.DataFrame()
 
 
 def leer_hoja_fresco(nombre_hoja: str) -> pd.DataFrame:
-    """Lee sin caché (en Supabase siempre es fresco)."""
-    return leer_hoja(nombre_hoja)
+    """Lee directamente de la base de datos, sin caché."""
+    try:
+        return _leer_tabla(nombre_hoja)
+    except Exception as e:
+        st.error(f"Error leyendo {nombre_hoja}: {str(e)}")
+        return pd.DataFrame()
 
 
 # ─────────────────────────────────────────────────────────────
@@ -141,14 +169,19 @@ def leer_hoja_fresco(nombre_hoja: str) -> pd.DataFrame:
 
 # Máximo de valores por filtro "in" (evita URLs demasiado largas)
 _IN_CHUNK = 100
+# Máximo de valores de un filtro "in" combinado con limite (va en una sola URL)
+_IN_MAX_LIMITE = 300
 
 
 def leer_filtrado(nombre_hoja: str, columnas: str = "*", eq: dict | None = None,
-                  in_: tuple | None = None) -> pd.DataFrame:
+                  in_: tuple | None = None, orden: str | None = None, desc: bool = False,
+                  limite: int | None = None) -> pd.DataFrame:
     """
     Lee solo las filas que cumplen los filtros, aplicados en el servidor.
-      eq:  {"columna": valor, ...}        → columna = valor
-      in_: ("columna", [valores, ...])    → columna IN (valores), por lotes
+      eq:     {"columna": valor, ...}        → columna = valor
+      in_:    ("columna", [valores, ...])    → columna IN (valores), por lotes
+      orden/desc/limite: trae solo las primeras `limite` filas en ese orden.
+                         Con limite, in_ va en una sola consulta (máx. _IN_MAX_LIMITE valores).
     """
     sb = get_supabase_client()
     table_name = TABLE_MAP.get(nombre_hoja, nombre_hoja)
@@ -158,7 +191,22 @@ def leer_filtrado(nombre_hoja: str, columnas: str = "*", eq: dict | None = None,
             q = q.eq(col, val)
         return q
 
-    if in_ is not None:
+    if limite is not None:
+        if in_ is not None and len(in_[1]) > _IN_MAX_LIMITE:
+            raise ValueError(f"leer_filtrado: in_ con limite admite máximo {_IN_MAX_LIMITE} valores")
+        filas = []
+        while len(filas) < limite:
+            q = _aplicar_eq(sb.table(table_name).select(columnas))
+            if in_ is not None:
+                q = q.in_(in_[0], [str(v) for v in in_[1]])
+            if orden:
+                q = q.order(orden, desc=desc, nullsfirst=False)
+            n = min(_PAGE_SIZE, limite - len(filas))
+            lote = q.range(len(filas), len(filas) + n - 1).execute().data or []
+            filas.extend(lote)
+            if len(lote) < n:
+                break
+    elif in_ is not None:
         col_in, valores = in_
         valores = list(dict.fromkeys(str(v) for v in valores))
         filas = []
@@ -199,6 +247,7 @@ def insertar_filas(nombre_hoja: str, filas) -> int:
         table_name = TABLE_MAP.get(nombre_hoja, nombre_hoja)
         for i in range(0, len(registros), 500):
             sb.table(table_name).insert(registros[i:i + 500]).execute()
+        _invalidar_cache(nombre_hoja)
     return len(registros)
 
 
@@ -211,6 +260,7 @@ def actualizar_fila(nombre_hoja: str, pk_val, cambios: dict) -> None:
     sb = get_supabase_client()
     table_name = TABLE_MAP.get(nombre_hoja, nombre_hoja)
     sb.table(table_name).update(registros[0]).eq(pk, pk_val).execute()
+    _invalidar_cache(nombre_hoja)
 
 
 def eliminar_fila(nombre_hoja: str, pk_val) -> None:
@@ -220,6 +270,7 @@ def eliminar_fila(nombre_hoja: str, pk_val) -> None:
     else:
         table_name, pk = TABLE_MAP.get(nombre_hoja, nombre_hoja), PRIMARY_KEYS[nombre_hoja]
     get_supabase_client().table(table_name).delete().eq(pk, pk_val).execute()
+    _invalidar_cache(nombre_hoja)
 
 
 def guardar_filas(nombre_hoja: str, df: pd.DataFrame) -> int:
@@ -233,6 +284,7 @@ def guardar_filas(nombre_hoja: str, df: pd.DataFrame) -> int:
         table_name = TABLE_MAP.get(nombre_hoja, nombre_hoja)
         for i in range(0, len(registros), 500):
             sb.table(table_name).upsert(registros[i:i + 500]).execute()
+        _invalidar_cache(nombre_hoja)
     return len(registros)
 
 
@@ -322,7 +374,8 @@ def escribir_hoja(nombre_hoja: str, df: pd.DataFrame) -> pd.DataFrame | None:
                 print(f"[DB] Upsert batch response: {len(resp.data)} rows returned")
 
         # Retornar datos frescos
-        return leer_hoja(nombre_hoja)
+        _invalidar_cache(nombre_hoja)
+        return leer_hoja_fresco(nombre_hoja)
 
     except Exception as e:
         st.error(f"Error escribiendo en {nombre_hoja}: {str(e)}")
@@ -531,10 +584,12 @@ def agregar_registros(tabla: str, df_nuevos: pd.DataFrame, batch_size: int = 500
         try:
             sb.table(tabla).insert(lote).execute()
         except Exception as e:
+            _invalidar_cache(tabla)
             raise RuntimeError(
                 f"Se insertaron {insertadas} de {len(records)} filas antes del error: {e}"
             ) from e
         insertadas += len(lote)
+    _invalidar_cache(tabla)
     return insertadas
 
 
