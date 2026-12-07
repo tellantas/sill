@@ -17,6 +17,9 @@ SHEET_USUARIOS = "usuarios"
 SHEET_MOVIMIENTOS = "movimientos"
 SHEET_ALINEACIONES = "alineaciones"
 
+# Nombre de la sección de desmontaje dentro de Servicios
+SECCION_DESMONTAJE = "🔽 Desmontaje"
+
 # Tipos de registro de la tabla servicios que corresponden a movimientos
 TIPOS_MOVIMIENTO = ['montaje', 'desmontaje', 'rotacion', 'aprobacion_reencauche']
 
@@ -524,6 +527,18 @@ def obtener_clientes_accesibles():
 
     return []
 
+# ============= SECCIONES (PESTAÑAS QUE SOLO EJECUTAN LA ELEGIDA) =============
+def pestanas(nombres, key):
+    """
+    Reemplazo de st.tabs: st.tabs ejecuta el código de TODAS las pestañas en
+    cada recarga (y cada una lee sus datos), aunque solo se vea una. Este
+    selector solo ejecuta la sección elegida. Retorna una lista de booleanos
+    en el mismo orden que `nombres`, para usar con `if tab1:`.
+    """
+    elegida = st.radio("Sección", nombres, horizontal=True, key=key, label_visibility="collapsed")
+    st.divider()
+    return [elegida == nombre for nombre in nombres]
+
 # ============= AVISOS Y FILTRO DE CLIENTE =============
 def avisar_y_recargar(clave, mensaje, limpiar=()):
     """
@@ -565,6 +580,62 @@ def filtrar_cliente(df, columna_nit, nit_cliente):
 def cliente_servicios():
     """Cliente elegido en el selector de la pantalla Servicios (None = todos)"""
     return st.session_state.get('_srv_cliente_nit')
+
+# Columnas de llantas que usan las pantallas de Servicios (evita traer precios, costos, etc.)
+COLS_LLANTA_SERVICIOS = ('id_llanta,nit_cliente,marca_llanta,referencia,dimension,vida_actual,'
+                         'disponibilidad,estado_reencauche,placa_actual,posicion_actual,'
+                         'km_ultimo_montaje,kilometros_totales,total_regrabaciones')
+
+def nits_servicios():
+    """NITs que se consultan en Servicios: el cliente elegido o todos los accesibles."""
+    acceso = [str(c).strip() for c in obtener_clientes_accesibles()]
+    elegido = cliente_servicios()
+    if elegido is not None:
+        return [str(elegido).strip()] if str(elegido).strip() in acceso else []
+    return acceso
+
+def llantas_por_estado(nits, disponibilidades, placa=None, columnas=COLS_LLANTA_SERVICIOS):
+    """
+    Llantas de los clientes `nits` con alguna de las `disponibilidades`,
+    filtradas en el servidor (opcionalmente solo las de una placa).
+    """
+    nits = [str(n).strip() for n in nits if str(n).strip()]
+    if not nits:
+        return pd.DataFrame()
+    eq = {}
+    if placa is not None:
+        eq['placa_actual'] = str(placa)
+    if len(disponibilidades) == 1:
+        eq['disponibilidad'] = disponibilidades[0]
+    if len(nits) == 1:
+        eq['nit_cliente'] = nits[0]
+        in_ = ('disponibilidad', disponibilidades) if len(disponibilidades) > 1 else None
+    else:
+        in_ = ('nit_cliente', nits)
+    df = leer_filtrado(SHEET_LLANTAS, columnas, eq=eq, in_=in_)
+    if not df.empty and len(disponibilidades) > 1:
+        df = df[df['disponibilidad'].isin(disponibilidades)]
+    return df
+
+def posiciones_ocupadas_vehiculo(placa):
+    """{posición normalizada: id_llanta} de las llantas montadas en la placa (consulta al servidor)."""
+    montadas = leer_filtrado(SHEET_LLANTAS, 'id_llanta,posicion_actual',
+                             eq={'disponibilidad': 'al_piso', 'placa_actual': str(placa)})
+    ocupadas = {}
+    for _, row in montadas.iterrows():
+        pos_raw = row.get('posicion_actual', '')
+        # Normalizar: si es numérico (1.0, 2.0), convertir a entero string ("1", "2")
+        try:
+            pos = str(int(float(pos_raw)))
+        except (ValueError, TypeError):
+            pos = str(pos_raw).strip().upper() if not pd.isna(pos_raw) else ''
+        if pos and pos != 'nan':
+            ocupadas[pos] = str(row['id_llanta'])
+    return ocupadas
+
+def etiquetas(df, columna_id, formato):
+    """dict {id: texto} para format_func de selectbox (evita filtrar el DataFrame por cada opción)."""
+    return {fila[columna_id]: formato(fila) for _, fila in df.iterrows()}
 
 def obtener_operarios_cliente(nit_cliente):
     """Retorna lista de operarios (usuarios nivel 3) asignados a un cliente específico"""
@@ -1184,9 +1255,9 @@ def eliminar_corregir_datos():
     if not verificar_permiso(2):
         return
     
-    tab1, tab2, tab3, tab_rot, tab_alin, tab4, tab5 = st.tabs(["🚛 Vehículos", "⚙️ Llantas", "🛠️ Servicios", "🔄 Rotaciones", "🔧 Alineaciones", "👤 Clientes", "📦 Movimientos"])
+    tab1, tab2, tab3, tab_rot, tab_alin, tab4, tab5 = pestanas(["🚛 Vehículos", "⚙️ Llantas", "🛠️ Servicios", "🔄 Rotaciones", "🔧 Alineaciones", "👤 Clientes", "📦 Movimientos"], key="sec_editar_datos")
     
-    with tab1:
+    if tab1:
         st.subheader("Gestión de Vehículos")
         mostrar_aviso('ed_vehiculo')
         cliente_filtro = selector_cliente("ed_filtro_cliente_veh")
@@ -1256,7 +1327,7 @@ def eliminar_corregir_datos():
         else:
             st.info("No hay vehículos registrados")
     
-    with tab2:
+    if tab2:
         st.subheader("Gestión de Llantas")
         mostrar_aviso('ed_llanta')
         cliente_filtro = selector_cliente("ed_filtro_cliente_llanta")
@@ -1323,7 +1394,7 @@ def eliminar_corregir_datos():
         else:
             st.info("No hay llantas registradas")
     
-    with tab3:
+    if tab3:
         st.subheader("Gestión de Servicios")
         mostrar_aviso('ed_servicio')
         cliente_filtro = selector_cliente("ed_filtro_cliente_srv")
@@ -1428,13 +1499,13 @@ def eliminar_corregir_datos():
         else:
             st.info("No hay servicios registrados para tus clientes")
 
-    with tab_rot:
+    if tab_rot:
         editar_rotaciones()
 
-    with tab_alin:
+    if tab_alin:
         editar_alineaciones()
     
-    with tab4:
+    if tab4:
         st.subheader("Gestión de Clientes")
         mostrar_aviso('ed_cliente')
         
@@ -1463,7 +1534,7 @@ def eliminar_corregir_datos():
         else:
             st.info("No hay clientes registrados")
 
-    with tab5:
+    if tab5:
         st.subheader("Gestión de Movimientos")
         mostrar_aviso('ed_movimiento')
         cliente_filtro = selector_cliente("ed_filtro_cliente_mov")
@@ -1614,9 +1685,9 @@ def ver_llantas_disponibles():
         st.info("No tienes llantas accesibles")
         return
 
-    tab1, tab2, tab3, tab4 = st.tabs(["📋 Ver Todas", "✅ Aprobar Reencauches", "💰 Análisis de Costos", "💲 Asignación de Precios"])
+    tab1, tab2, tab3, tab4 = pestanas(["📋 Ver Todas", "✅ Aprobar Reencauches", "💰 Análisis de Costos", "💲 Asignación de Precios"], key="sec_estado_llantas")
 
-    with tab1:
+    if tab1:
         st.subheader("Inventario Completo de Llantas")
 
         # --- FILTROS ---
@@ -1663,7 +1734,16 @@ def ver_llantas_disponibles():
             df_filtrado = df_filtrado[df_filtrado['disponibilidad'] == filtro_disp]
 
         # --- ENRIQUECER CON DATOS DE ÚLTIMO SERVICIO ---
-        df_servicios_est = leer_hoja(SHEET_SERVICIOS)
+        # Solo las 4 columnas necesarias; si el filtro deja pocas llantas,
+        # solo los servicios de esas llantas (filtrado en el servidor)
+        cols_est = 'id_servicio,id_llanta,kilometraje,fecha,timestamp'
+        ids_est = df_filtrado['id_llanta'].astype(str).tolist()
+        if not ids_est:
+            df_servicios_est = pd.DataFrame()
+        elif len(ids_est) <= 500:
+            df_servicios_est = leer_filtrado(SHEET_SERVICIOS, cols_est, in_=('id_llanta', ids_est))
+        else:
+            df_servicios_est = leer_filtrado(SHEET_SERVICIOS, cols_est)
         if not df_servicios_est.empty and 'id_llanta' in df_servicios_est.columns:
             col_orden = 'timestamp' if 'timestamp' in df_servicios_est.columns else 'fecha'
             ultimo_srv = df_servicios_est.sort_values(col_orden).groupby('id_llanta').last().reset_index()
@@ -1688,7 +1768,7 @@ def ver_llantas_disponibles():
         st.dataframe(df_filtrado[columnas_disponibles], use_container_width=True, hide_index=True)
         st.caption(f"Total llantas: {len(df_filtrado)}")
     
-    with tab2:
+    if tab2:
         st.subheader("✅ Aprobar Reencauches")
         mostrar_aviso('aprob_reencauche')
 
@@ -1818,7 +1898,7 @@ def ver_llantas_disponibles():
             else:
                 st.info("✨ No hay llantas pendientes de aprobación de reencauche")
     
-    with tab3:
+    if tab3:
         st.subheader("💰 Análisis de Costos por Kilómetro")
         mostrar_aviso('costos')
         
@@ -1888,7 +1968,7 @@ def ver_llantas_disponibles():
         else:
             st.info("No hay suficientes datos de servicios para calcular el costo/km acumulado")
 
-    with tab4:
+    if tab4:
         st.subheader("💲 Asignación de Precios")
         mostrar_aviso('precios')
 
@@ -2063,9 +2143,9 @@ def crear_cliente():
     if not verificar_permiso(1):  # Solo Administrador puede crear clientes
         return
     
-    tab1, tab2 = st.tabs(["➕ Crear Cliente", "📋 Ver Clientes"])
+    tab1, tab2 = pestanas(["➕ Crear Cliente", "📋 Ver Clientes"], key="sec_clientes")
     
-    with tab1:
+    if tab1:
         st.subheader("Crear Nuevo Cliente")
         mostrar_aviso('cliente')
         
@@ -2129,7 +2209,7 @@ def crear_cliente():
                         avisar_y_recargar('cliente', f"✅ Cliente {nombre_cliente} creado con éxito - ID: **{id_cliente}**",
                                           limpiar=['cliente_nit', 'cliente_nombre'] + [f"frente_{i}" for i in range(num_frentes)])
     
-    with tab2:
+    if tab2:
         df_clientes = leer_hoja(SHEET_CLIENTES)
         
         if st.session_state.get('nivel') == 4:
@@ -2192,9 +2272,9 @@ def crear_vehiculos():
         st.warning("⚠️ Primero debes crear un cliente o no tienes acceso")
         return
     
-    tab1, tab2 = st.tabs(["➕ Registrar Vehículo", "📋 Ver Vehículos"])
+    tab1, tab2 = pestanas(["➕ Registrar Vehículo", "📋 Ver Vehículos"], key="sec_vehiculos")
     
-    with tab1:
+    if tab1:
         st.subheader("Registrar Nuevo Vehículo")
         mostrar_aviso('vehiculo')
         
@@ -2279,7 +2359,7 @@ def crear_vehiculos():
                         avisar_y_recargar('vehiculo', f"✅ Vehículo {placa_vehiculo} creado con éxito - ID: **{id_vehiculo}**",
                                           limpiar=['veh_id_usuario', 'veh_placa', 'veh_km_inicial'])
       
-    with tab2:
+    if tab2:
         df_vehiculos = leer_hoja(SHEET_VEHICULOS)
         
         df_vehiculos = filtrar_por_clientes(df_vehiculos, 'nit_cliente', clientes_acceso)
@@ -2352,9 +2432,9 @@ def crear_llantas():
 
     marcas_catalogo = valores_unicos_ci(df_catalogo["marca"])
     
-    tab1, tab2 = st.tabs(["➕ Registrar Llanta", "📋 Ver Llantas"])
+    tab1, tab2 = pestanas(["➕ Registrar Llanta", "📋 Ver Llantas"], key="sec_llantas")
     
-    with tab1:
+    if tab1:
         st.subheader("Registrar Nueva Llanta")
         mostrar_aviso('llanta')
         
@@ -2483,7 +2563,7 @@ def crear_llantas():
                 avisar_y_recargar('llanta', f"✅ Llanta creada con éxito - ID: **{id_llanta}**",
                                   limpiar=['llanta_id_usuario'])
     
-    with tab2:
+    if tab2:
         df_llantas = leer_hoja(SHEET_LLANTAS)
         
         df_llantas = filtrar_por_clientes(df_llantas, 'nit_cliente', clientes_acceso)
@@ -2515,21 +2595,13 @@ def montaje_llantas(embedded=False):
 
     mostrar_aviso('montaje')
 
-    df_llantas = leer_hoja_fresco(SHEET_LLANTAS)
+    # Vehículos: tabla pequeña en caché. Las llantas se consultan filtradas
+    # en el servidor cuando ya se sabe el vehículo (y por tanto el cliente).
     df_vehiculos = leer_hoja(SHEET_VEHICULOS)
-
-    clientes_acceso = obtener_clientes_accesibles()
-    df_llantas = filtrar_por_clientes(df_llantas, 'nit_cliente', clientes_acceso)
-    df_vehiculos = filtrar_por_clientes(df_vehiculos, 'nit_cliente', clientes_acceso)
-    df_vehiculos = filtrar_cliente(df_vehiculos, 'nit_cliente', cliente_servicios())
+    df_vehiculos = filtrar_por_clientes(df_vehiculos, 'nit_cliente', nits_servicios())
 
     if df_vehiculos.empty:
         st.warning("⚠️ No hay vehículos registrados para tus clientes")
-        return
-
-    # Verificar que el DataFrame tiene las columnas necesarias
-    if df_llantas.empty or 'disponibilidad' not in df_llantas.columns or 'estado_reencauche' not in df_llantas.columns:
-        st.warning("⚠️ No hay llantas registradas para el cliente seleccionado")
         return
 
     # Campos de orden de trabajo y planilla (primeras columnas)
@@ -2545,10 +2617,11 @@ def montaje_llantas(embedded=False):
 
     # PRIMERO: Seleccionar vehículo
     with col1:
+        textos_veh = etiquetas(df_vehiculos, 'placa_vehiculo', lambda f: f"{f['placa_vehiculo']} - {f.get('marca', '')}")
         placa_vehiculo = st.selectbox(
             "1️⃣ Seleccionar Vehículo",
             options=df_vehiculos['placa_vehiculo'].values,
-            format_func=lambda x: f"{x} - {df_vehiculos[df_vehiculos['placa_vehiculo']==x]['marca'].values[0] if 'marca' in df_vehiculos.columns else ''}",
+            format_func=lambda x: textos_veh.get(x, x),
             key="montaje_placa"
         )
 
@@ -2556,12 +2629,16 @@ def montaje_llantas(embedded=False):
     vehiculo_seleccionado = df_vehiculos[df_vehiculos['placa_vehiculo'] == placa_vehiculo]
     nit_cliente_vehiculo = vehiculo_seleccionado['nit_cliente'].values[0] if not vehiculo_seleccionado.empty else None
 
-    # Filtrar llantas disponibles SOLO del mismo cliente que el vehículo
-    llantas_cliente = df_llantas[df_llantas['nit_cliente'] == nit_cliente_vehiculo]
-    llantas_disponibles = llantas_cliente[
-        (llantas_cliente['disponibilidad'].isin(['llanta_nueva', 'recambio'])) |
-        ((llantas_cliente['disponibilidad'] == 'reencauche') & (llantas_cliente['estado_reencauche'] == 'aprobado'))
-    ]
+    # Llantas disponibles SOLO del mismo cliente que el vehículo (filtradas en el servidor)
+    llantas_cliente = llantas_por_estado([nit_cliente_vehiculo] if nit_cliente_vehiculo else [],
+                                         ['llanta_nueva', 'recambio', 'reencauche'])
+    if llantas_cliente.empty:
+        llantas_disponibles = llantas_cliente
+    else:
+        llantas_disponibles = llantas_cliente[
+            (llantas_cliente['disponibilidad'].isin(['llanta_nueva', 'recambio'])) |
+            ((llantas_cliente['disponibilidad'] == 'reencauche') & (llantas_cliente['estado_reencauche'] == 'aprobado'))
+        ]
 
     # SEGUNDO: Seleccionar llanta (filtrada por cliente del vehículo)
     with col2:
@@ -2569,32 +2646,19 @@ def montaje_llantas(embedded=False):
             st.warning(f"⚠️ No hay llantas disponibles para este cliente")
             id_llanta = None
         else:
+            textos_ll = etiquetas(
+                llantas_disponibles, 'id_llanta',
+                lambda f: f"ID {f['id_llanta']} - {f.get('marca_llanta', '')} {f.get('dimension', '')} "
+                          f"(Vida {int(f['vida_actual']) if pd.notna(f.get('vida_actual')) else 1})")
             id_llanta = st.selectbox(
                 "2️⃣ Seleccionar Llanta",
                 options=llantas_disponibles['id_llanta'].values,
-                format_func=lambda x: f"ID {x} - {llantas_disponibles[llantas_disponibles['id_llanta']==x]['marca_llanta'].values[0]} {llantas_disponibles[llantas_disponibles['id_llanta']==x]['dimension'].values[0]} (Vida {int(llantas_disponibles[llantas_disponibles['id_llanta']==x]['vida_actual'].values[0]) if 'vida_actual' in llantas_disponibles.columns and pd.notna(llantas_disponibles[llantas_disponibles['id_llanta']==x]['vida_actual'].values[0]) else 1})",
+                format_func=lambda x: textos_ll.get(x, x),
                 key="montaje_llanta"
             )
 
-    # Verificar posiciones ocupadas en el vehículo seleccionado
-    col_placa = 'placa_actual' if 'placa_actual' in df_llantas.columns else 'placa_vehiculo'
-    llantas_montadas_vehiculo = df_llantas[
-        (df_llantas['disponibilidad'] == 'al_piso') &
-        (df_llantas[col_placa].astype(str) == str(placa_vehiculo))
-    ]
-    posiciones_ocupadas = {}
-    if not llantas_montadas_vehiculo.empty:
-        col_pos = 'posicion_actual' if 'posicion_actual' in llantas_montadas_vehiculo.columns else 'pos_final'
-        if col_pos in llantas_montadas_vehiculo.columns:
-            for _, row in llantas_montadas_vehiculo.iterrows():
-                pos_raw = row.get(col_pos, '')
-                # Normalizar: si es numérico (1.0, 2.0), convertir a entero string ("1", "2")
-                try:
-                    pos = str(int(float(pos_raw)))
-                except (ValueError, TypeError):
-                    pos = str(pos_raw).strip().upper()
-                if pos and pos != 'nan' and pos != '':
-                    posiciones_ocupadas[pos] = str(row['id_llanta'])
+    # Verificar posiciones ocupadas en el vehículo seleccionado (consulta al servidor)
+    posiciones_ocupadas = posiciones_ocupadas_vehiculo(placa_vehiculo)
 
     # Información del vehículo seleccionado (recuadro azul)
     km_vehiculo = vehiculo_seleccionado.iloc[0].get('kilometraje_inicial', 0) if not vehiculo_seleccionado.empty else 0
@@ -2759,19 +2823,10 @@ def registrar_servicios(embedded=False):
 
     mostrar_aviso('servicio')
 
-    df_llantas = leer_hoja(SHEET_LLANTAS)
-    df_vehiculos = leer_hoja(SHEET_VEHICULOS)
-
     clientes_acceso = obtener_clientes_accesibles()
-    df_llantas = filtrar_por_clientes(df_llantas, 'nit_cliente', clientes_acceso)
-    df_llantas = filtrar_cliente(df_llantas, 'nit_cliente', cliente_servicios())
 
-    # Verificar que el DataFrame tiene la columna necesaria
-    if df_llantas.empty or 'disponibilidad' not in df_llantas.columns:
-        st.warning("⚠️ No hay llantas registradas para el cliente seleccionado")
-        return
-
-    llantas_en_piso = df_llantas[df_llantas['disponibilidad'] == 'al_piso']
+    # Solo las llantas montadas de los clientes consultados (filtrado en el servidor)
+    llantas_en_piso = llantas_por_estado(nits_servicios(), ['al_piso'])
 
     if llantas_en_piso.empty:
         st.warning("⚠️ No hay llantas montadas para registrar servicios")
@@ -2801,14 +2856,14 @@ def registrar_servicios(embedded=False):
     col1, col2, col3 = st.columns(3)
 
     with col1:
-        # 5.1 - Mostrar profundidad y km sobre la casilla de selección
-        df_servicios_hist = leer_hoja(SHEET_SERVICIOS)
         llanta_opciones = llantas_en_piso['id_llanta'].values
+        textos_ll = etiquetas(llantas_en_piso, 'id_llanta',
+                              lambda f: f"ID {f['id_llanta']} - Placa: {f.get(placa_col, 'N/A')}")
 
         id_llanta = st.selectbox(
             "ID Llanta",
             options=llanta_opciones,
-            format_func=lambda x: f"ID {x} - Placa: {llantas_en_piso[llantas_en_piso['id_llanta']==x][placa_col].values[0] if placa_col in llantas_en_piso.columns else 'N/A'}",
+            format_func=lambda x: textos_ll.get(x, x),
             key="srv_id_llanta"
         )
 
@@ -2824,19 +2879,19 @@ def registrar_servicios(embedded=False):
     dim_ll = llanta_sel.get('dimension', 'N/A')
     disp_ll = llanta_sel.get('disponibilidad', 'N/A')
 
-    # Buscar último servicio para profundidades y km
+    # 5.1 - Último servicio de la llanta para profundidades y km
+    # (solo 1 fila, consultada en el servidor; mismo orden que antes: id_servicio)
     info_ultimo = ""
-    if not df_servicios_hist.empty and 'id_llanta' in df_servicios_hist.columns:
-        servicios_llanta = df_servicios_hist[df_servicios_hist['id_llanta'] == id_llanta]
-        if not servicios_llanta.empty:
-            ultimo_servicio = servicios_llanta.iloc[-1]
-            ult_km = ultimo_servicio.get('kilometraje', 'N/A')
-            ult_p1 = ultimo_servicio.get('profundidad_1', 'N/A')
-            ult_p2 = ultimo_servicio.get('profundidad_2', 'N/A')
-            ult_p3 = ultimo_servicio.get('profundidad_3', 'N/A')
-            info_ultimo = f"  \nÚltimo servicio → Km: **{ult_km}** | Prof: Int:**{ult_p1}**mm · Cen:**{ult_p2}**mm · Ext:**{ult_p3}**mm"
-        else:
-            info_ultimo = "  \nSin servicios previos registrados"
+    servicios_llanta = leer_filtrado(SHEET_SERVICIOS,
+                                     'id_servicio,id_llanta,kilometraje,profundidad_1,profundidad_2,profundidad_3',
+                                     eq={'id_llanta': id_llanta}, orden='id_servicio', desc=True, limite=1)
+    if not servicios_llanta.empty:
+        ultimo_servicio = servicios_llanta.iloc[0]
+        ult_km = ultimo_servicio.get('kilometraje', 'N/A')
+        ult_p1 = ultimo_servicio.get('profundidad_1', 'N/A')
+        ult_p2 = ultimo_servicio.get('profundidad_2', 'N/A')
+        ult_p3 = ultimo_servicio.get('profundidad_3', 'N/A')
+        info_ultimo = f"  \nÚltimo servicio → Km: **{ult_km}** | Prof: Int:**{ult_p1}**mm · Cen:**{ult_p2}**mm · Ext:**{ult_p3}**mm"
     else:
         info_ultimo = "  \nSin servicios previos registrados"
 
@@ -3001,7 +3056,12 @@ def registrar_servicios(embedded=False):
 
         with col2:
             if embedded:
-                st.info("💡 Para desmontar, ve al tab **Desmontaje** arriba.")
+                # Cambia la sección de Servicios a Desmontaje (antes solo mostraba un aviso)
+                def _ir_a_desmontaje():
+                    st.session_state['servicio_completado'] = False
+                    st.session_state['sec_servicios'] = SECCION_DESMONTAJE
+                st.button("🔽 Realizar Desmontaje", use_container_width=True, type="primary",
+                          key="srv_btn_desmontaje", on_click=_ir_a_desmontaje)
             else:
                 if st.button("🔽 Realizar Desmontaje", use_container_width=True, type="primary", key="srv_btn_desmontaje"):
                     st.session_state['servicio_completado'] = False
@@ -3009,127 +3069,144 @@ def registrar_servicios(embedded=False):
                     st.rerun()
 
     # ============= 5.4 y 5.5: HISTORIAL DE SERVICIOS CON FILTROS =============
+    # Los filtros de cliente, frente, placa y llanta se aplican en el servidor.
+    # Sin placa ni llanta elegidas se muestran solo los registros más recientes.
     st.divider()
     st.subheader("📋 Historial de Servicios")
-    df_servicios = leer_hoja(SHEET_SERVICIOS)
-    df_llantas_hist = leer_hoja(SHEET_LLANTAS)
 
-    if not df_servicios.empty:
-        # Filtrar por clientes accesibles
-        df_vehiculos_hist = leer_hoja(SHEET_VEHICULOS)
-        df_vehiculos_hist = filtrar_por_clientes(df_vehiculos_hist, 'nit_cliente', clientes_acceso)
-        placas_accesibles = df_vehiculos_hist['placa_vehiculo'].unique() if not df_vehiculos_hist.empty else []
+    # Vehículos y clientes: tablas pequeñas en caché
+    df_vehiculos_hist = filtrar_por_clientes(leer_hoja(SHEET_VEHICULOS), 'nit_cliente', clientes_acceso)
+    df_clientes_f = filtrar_por_clientes(leer_hoja(SHEET_CLIENTES), 'nit', clientes_acceso)
 
-        if 'placa_vehiculo' in df_servicios.columns:
-            df_servicios_filtrado = df_servicios[df_servicios['placa_vehiculo'].isin(placas_accesibles)]
+    if df_vehiculos_hist.empty:
+        st.info("No hay servicios registrados para tus clientes")
+        return
+
+    # 5.5 - FILTROS
+    st.write("**Filtros:**")
+    col_f1, col_f2, col_f3, col_f4 = st.columns(4)
+
+    with col_f1:
+        # Filtro Cliente
+        opciones_clientes = ['Todos'] + list(df_clientes_f['nombre_cliente'].values) if not df_clientes_f.empty else ['Todos']
+        filtro_cliente = st.selectbox("Cliente", options=opciones_clientes, key="hist_filtro_cliente")
+
+        nit_filtro = None
+        if filtro_cliente != 'Todos' and not df_clientes_f.empty:
+            nit_filtro = df_clientes_f[df_clientes_f['nombre_cliente'] == filtro_cliente]['nit'].values[0]
+
+        # Filtro Frente
+        if nit_filtro is not None:
+            vehiculos_cliente = df_vehiculos_hist[df_vehiculos_hist['nit_cliente'] == nit_filtro]
+            frentes_disponibles = ['Todos'] + list(vehiculos_cliente['frente'].unique()) if not vehiculos_cliente.empty else ['Todos']
         else:
-            df_servicios_filtrado = df_servicios
+            frentes_disponibles = ['Todos']
+        filtro_frente = st.selectbox("Frente", options=frentes_disponibles, key="hist_filtro_frente")
 
-        if not df_servicios_filtrado.empty:
-            # 5.5 - FILTROS
-            st.write("**Filtros:**")
-            col_f1, col_f2, col_f3, col_f4 = st.columns(4)
+    # Vehículos dentro del filtro de cliente / frente
+    vehiculos_filtro = df_vehiculos_hist
+    if nit_filtro is not None:
+        vehiculos_filtro = vehiculos_filtro[vehiculos_filtro['nit_cliente'] == nit_filtro]
+        if filtro_frente != 'Todos':
+            vehiculos_filtro = vehiculos_filtro[vehiculos_filtro['frente'] == filtro_frente]
+    placas_filtro = [str(p) for p in vehiculos_filtro['placa_vehiculo'].unique()]
 
-            with col_f1:
-                # Filtro Cliente
-                df_clientes_f = leer_hoja(SHEET_CLIENTES)
-                df_clientes_f = filtrar_por_clientes(df_clientes_f, 'nit', clientes_acceso)
-                opciones_clientes = ['Todos'] + list(df_clientes_f['nombre_cliente'].values) if not df_clientes_f.empty else ['Todos']
-                filtro_cliente = st.selectbox("Cliente", options=opciones_clientes, key="hist_filtro_cliente")
-
-                # Filtro Frente
-                if filtro_cliente != 'Todos' and not df_clientes_f.empty:
-                    nit_filtro = df_clientes_f[df_clientes_f['nombre_cliente'] == filtro_cliente]['nit'].values[0]
-                    vehiculos_cliente = df_vehiculos_hist[df_vehiculos_hist['nit_cliente'] == nit_filtro]
-                    frentes_disponibles = ['Todos'] + list(vehiculos_cliente['frente'].unique()) if not vehiculos_cliente.empty else ['Todos']
-                else:
-                    frentes_disponibles = ['Todos']
-                filtro_frente = st.selectbox("Frente", options=frentes_disponibles, key="hist_filtro_frente")
-
-            with col_f2:
-                # Filtro Fecha Inicial y Final
-                filtro_fecha_ini = st.date_input("Fecha Inicial", value=None, key="hist_fecha_ini")
-                filtro_fecha_fin = st.date_input("Fecha Final", value=None, key="hist_fecha_fin")
-
-            with col_f3:
-                # Filtro Placa
-                placas_opciones = ['Todas'] + list(df_servicios_filtrado['placa_vehiculo'].unique())
-                filtro_placa = st.selectbox("Placa Vehículo", options=placas_opciones, key="hist_filtro_placa")
-
-                # Filtro ID Llanta
-                llantas_opciones_filtro = ['Todas'] + list(df_servicios_filtrado['id_llanta'].unique())
-                filtro_id_llanta = st.selectbox("ID Llanta", options=llantas_opciones_filtro, key="hist_filtro_llanta")
-
-            with col_f4:
-                # Filtro Tipo de Servicio
-                tipos_opciones = ['Todos']
-                if 'tipo_servicio' in df_servicios_filtrado.columns:
-                    tipos_opciones += list(df_servicios_filtrado['tipo_servicio'].dropna().unique())
-                filtro_tipo = st.selectbox("Tipo de Servicio", options=tipos_opciones, key="hist_filtro_tipo")
-
-                # Filtro Operario
-                operarios_opciones = ['Todos']
-                if 'operario' in df_servicios_filtrado.columns:
-                    operarios_opciones += list(df_servicios_filtrado['operario'].dropna().unique())
-                filtro_operario = st.selectbox("Operario", options=operarios_opciones, key="hist_filtro_operario")
-
-            # Aplicar filtros
-            df_resultado = df_servicios_filtrado.copy()
-
-            if filtro_cliente != 'Todos' and not df_clientes_f.empty:
-                nit_filtro = df_clientes_f[df_clientes_f['nombre_cliente'] == filtro_cliente]['nit'].values[0]
-                placas_cliente = df_vehiculos_hist[df_vehiculos_hist['nit_cliente'] == nit_filtro]['placa_vehiculo'].values
-                df_resultado = df_resultado[df_resultado['placa_vehiculo'].isin(placas_cliente)]
-
-                if filtro_frente != 'Todos':
-                    placas_frente = df_vehiculos_hist[(df_vehiculos_hist['nit_cliente'] == nit_filtro) & (df_vehiculos_hist['frente'] == filtro_frente)]['placa_vehiculo'].values
-                    df_resultado = df_resultado[df_resultado['placa_vehiculo'].isin(placas_frente)]
-
-            if filtro_fecha_ini and 'fecha' in df_resultado.columns:
-                df_resultado['fecha_dt'] = pd.to_datetime(df_resultado['fecha'], format='%d/%m/%Y', errors='coerce')
-                df_resultado = df_resultado[df_resultado['fecha_dt'] >= pd.Timestamp(filtro_fecha_ini)]
-
-            if filtro_fecha_fin and 'fecha' in df_resultado.columns:
-                if 'fecha_dt' not in df_resultado.columns:
-                    df_resultado['fecha_dt'] = pd.to_datetime(df_resultado['fecha'], format='%d/%m/%Y', errors='coerce')
-                df_resultado = df_resultado[df_resultado['fecha_dt'] <= pd.Timestamp(filtro_fecha_fin)]
-
-            if filtro_placa != 'Todas':
-                df_resultado = df_resultado[df_resultado['placa_vehiculo'] == filtro_placa]
-
-            if filtro_id_llanta != 'Todas':
-                df_resultado = df_resultado[df_resultado['id_llanta'] == filtro_id_llanta]
-
-            if filtro_tipo != 'Todos' and 'tipo_servicio' in df_resultado.columns:
-                df_resultado = df_resultado[df_resultado['tipo_servicio'] == filtro_tipo]
-
-            if filtro_operario != 'Todos' and 'operario' in df_resultado.columns:
-                df_resultado = df_resultado[df_resultado['operario'] == filtro_operario]
-
-            # Eliminar columna temporal
-            if 'fecha_dt' in df_resultado.columns:
-                df_resultado = df_resultado.drop(columns=['fecha_dt'])
-
-            # 5.4 - Enriquecer con datos de llantas (marca, referencia, dimensión)
-            if not df_llantas_hist.empty:
-                cols_llanta = ['id_llanta']
-                for c in ['marca_llanta', 'referencia', 'dimension']:
-                    if c in df_llantas_hist.columns:
-                        cols_llanta.append(c)
-                df_resultado = df_resultado.merge(df_llantas_hist[cols_llanta], on='id_llanta', how='left', suffixes=('', '_llanta'))
-
-            # 5.4 - Columnas a mostrar
-            columnas_mostrar = ['planilla', 'placa_vehiculo', 'kilometraje', 'marca_llanta', 'referencia',
-                               'dimension', 'id_servicio', 'fecha', 'id_llanta', 'tipo_servicio', 'operario',
-                               'profundidad_1', 'profundidad_2', 'profundidad_3']
-            columnas_disponibles = [col for col in columnas_mostrar if col in df_resultado.columns]
-
-            st.dataframe(df_resultado[columnas_disponibles].sort_values('id_servicio', ascending=False) if 'id_servicio' in df_resultado.columns else df_resultado[columnas_disponibles], use_container_width=True, hide_index=True)
-            st.caption(f"Total registros: {len(df_resultado)}")
-        else:
-            st.info("No hay servicios registrados para tus clientes")
+    # Llantas de los clientes del filtro (solo columnas para el selector y para mostrar)
+    nits_hist = [nit_filtro] if nit_filtro is not None else [str(c).strip() for c in clientes_acceso]
+    cols_llanta_hist = 'id_llanta,nit_cliente,marca_llanta,referencia,dimension'
+    if len(nits_hist) == 1:
+        df_llantas_hist = leer_filtrado(SHEET_LLANTAS, cols_llanta_hist, eq={'nit_cliente': nits_hist[0]})
     else:
-        st.info("No hay servicios registrados")
+        df_llantas_hist = leer_filtrado(SHEET_LLANTAS, cols_llanta_hist, in_=('nit_cliente', nits_hist))
+
+    with col_f2:
+        # Filtro Fecha Inicial y Final
+        filtro_fecha_ini = st.date_input("Fecha Inicial", value=None, key="hist_fecha_ini")
+        filtro_fecha_fin = st.date_input("Fecha Final", value=None, key="hist_fecha_fin")
+
+    with col_f3:
+        # Filtro Placa
+        filtro_placa = st.selectbox("Placa Vehículo", options=['Todas'] + sorted(placas_filtro), key="hist_filtro_placa")
+
+        # Filtro ID Llanta
+        ids_llanta = list(df_llantas_hist['id_llanta'].values) if not df_llantas_hist.empty else []
+        filtro_id_llanta = st.selectbox("ID Llanta", options=['Todas'] + ids_llanta, key="hist_filtro_llanta")
+
+    # Consulta al servidor
+    cols_hist = ('id_servicio,planilla,placa_vehiculo,kilometraje,fecha,id_llanta,tipo_servicio,'
+                 'operario,profundidad_1,profundidad_2,profundidad_3,timestamp')
+    eq_hist = {}
+    if filtro_placa != 'Todas':
+        eq_hist['placa_vehiculo'] = filtro_placa
+    if filtro_id_llanta != 'Todas':
+        eq_hist['id_llanta'] = filtro_id_llanta
+
+    LIMITE_HISTORIAL = 2000
+    limitado = not eq_hist
+    if eq_hist:
+        # Historial completo del vehículo / llanta elegidos
+        df_servicios = leer_filtrado(SHEET_SERVICIOS, cols_hist, eq=eq_hist)
+    else:
+        # Solo los más recientes. Si la lista de placas es corta se filtra en el
+        # servidor; si no, se traen los más recientes y se filtra aquí.
+        todas_las_placas = nit_filtro is None and st.session_state.get('nivel') == 1
+        in_placas = None if todas_las_placas or len(placas_filtro) > 300 else ('placa_vehiculo', placas_filtro)
+        if in_placas is not None and not placas_filtro:
+            df_servicios = pd.DataFrame()
+        else:
+            df_servicios = leer_filtrado(SHEET_SERVICIOS, cols_hist, in_=in_placas,
+                                         orden='timestamp', desc=True, limite=LIMITE_HISTORIAL)
+    n_consultados = len(df_servicios)
+    if not df_servicios.empty:
+        df_servicios = df_servicios[df_servicios['placa_vehiculo'].isin(placas_filtro)]
+
+    if df_servicios.empty:
+        st.info("No hay servicios registrados para tus clientes con estos filtros")
+        return
+
+    with col_f4:
+        # Filtro Tipo de Servicio (opciones según los registros consultados)
+        tipos_opciones = ['Todos'] + list(df_servicios['tipo_servicio'].dropna().unique())
+        filtro_tipo = st.selectbox("Tipo de Servicio", options=tipos_opciones, key="hist_filtro_tipo")
+
+        # Filtro Operario
+        operarios_opciones = ['Todos'] + list(df_servicios['operario'].dropna().unique())
+        filtro_operario = st.selectbox("Operario", options=operarios_opciones, key="hist_filtro_operario")
+
+    # Filtros que se aplican sobre los registros consultados
+    df_resultado = df_servicios.copy()
+
+    if filtro_fecha_ini or filtro_fecha_fin:
+        fecha_dt = pd.to_datetime(df_resultado['fecha'], format='%d/%m/%Y', errors='coerce')
+        if filtro_fecha_ini:
+            df_resultado = df_resultado[fecha_dt >= pd.Timestamp(filtro_fecha_ini)]
+            fecha_dt = fecha_dt[df_resultado.index]
+        if filtro_fecha_fin:
+            df_resultado = df_resultado[fecha_dt <= pd.Timestamp(filtro_fecha_fin)]
+
+    if filtro_tipo != 'Todos':
+        df_resultado = df_resultado[df_resultado['tipo_servicio'] == filtro_tipo]
+
+    if filtro_operario != 'Todos':
+        df_resultado = df_resultado[df_resultado['operario'] == filtro_operario]
+
+    # 5.4 - Enriquecer con datos de llantas (marca, referencia, dimensión)
+    if not df_llantas_hist.empty:
+        df_resultado = df_resultado.merge(df_llantas_hist[['id_llanta', 'marca_llanta', 'referencia', 'dimension']],
+                                          on='id_llanta', how='left', suffixes=('', '_llanta'))
+
+    # 5.4 - Columnas a mostrar
+    columnas_mostrar = ['planilla', 'placa_vehiculo', 'kilometraje', 'marca_llanta', 'referencia',
+                       'dimension', 'id_servicio', 'fecha', 'id_llanta', 'tipo_servicio', 'operario',
+                       'profundidad_1', 'profundidad_2', 'profundidad_3']
+    columnas_disponibles = [col for col in columnas_mostrar if col in df_resultado.columns]
+
+    st.dataframe(df_resultado[columnas_disponibles].sort_values('id_servicio', ascending=False), use_container_width=True, hide_index=True)
+    if limitado and n_consultados >= LIMITE_HISTORIAL:
+        st.caption(f"Total registros: {len(df_resultado)} — se consultaron los {LIMITE_HISTORIAL:,} registros más recientes. "
+                   "Elige una placa o una llanta para ver su historial completo.")
+    else:
+        st.caption(f"Total registros: {len(df_resultado)}")
 
 def desmontaje_llantas(embedded=False):
     """Función para desmontar llantas y cambiar disponibilidad"""
@@ -3143,18 +3220,8 @@ def desmontaje_llantas(embedded=False):
 
     mostrar_aviso('desmontaje')
 
-    df_llantas = leer_hoja(SHEET_LLANTAS)
-
-    clientes_acceso = obtener_clientes_accesibles()
-    df_llantas = filtrar_por_clientes(df_llantas, 'nit_cliente', clientes_acceso)
-    df_llantas = filtrar_cliente(df_llantas, 'nit_cliente', cliente_servicios())
-
-    # Verificar que el DataFrame tiene la columna necesaria
-    if df_llantas.empty or 'disponibilidad' not in df_llantas.columns:
-        st.warning("⚠️ No hay llantas registradas para el cliente seleccionado")
-        return
-
-    llantas_montadas = df_llantas[df_llantas['disponibilidad'] == 'al_piso']
+    # Solo las llantas montadas de los clientes consultados (filtrado en el servidor)
+    llantas_montadas = llantas_por_estado(nits_servicios(), ['al_piso'])
 
     if llantas_montadas.empty:
         st.warning("⚠️ No hay llantas montadas para desmontar")
@@ -3181,10 +3248,12 @@ def desmontaje_llantas(embedded=False):
     with col1:
         # Usar placa_actual en lugar de placa_vehiculo
         placa_col = 'placa_actual' if 'placa_actual' in llantas_montadas.columns else 'placa_vehiculo'
+        textos_desm = etiquetas(llantas_montadas, 'id_llanta',
+                                lambda f: f"ID {f['id_llanta']} - Placa: {f.get(placa_col, 'N/A')}")
         id_llanta = st.selectbox(
             "Seleccionar Llanta a Desmontar",
             options=llantas_montadas['id_llanta'].values,
-            format_func=lambda x: f"ID {x} - Placa: {llantas_montadas[llantas_montadas['id_llanta']==x][placa_col].values[0] if placa_col in llantas_montadas.columns else 'N/A'}",
+            format_func=lambda x: textos_desm.get(x, x),
             key="desm_id_llanta"
         )
 
@@ -3371,9 +3440,9 @@ def registrar_alineacion(embedded=False):
         st.warning("No hay vehículos activos disponibles")
         return
 
-    tab1, tab2 = st.tabs(["➕ Nueva Alineación", "📋 Historial de Alineaciones"])
+    tab1, tab2 = pestanas(["➕ Nueva Alineación", "📋 Historial de Alineaciones"], key="sec_alineacion")
 
-    with tab1:
+    if tab1:
         st.subheader("Registrar Nueva Alineación")
 
         # Campos de orden de trabajo y planilla (primeras columnas)
@@ -3388,10 +3457,12 @@ def registrar_alineacion(embedded=False):
         col1, col2 = st.columns(2)
 
         with col1:
+            textos_alin = etiquetas(df_vehiculos, 'placa_vehiculo',
+                                    lambda f: f"{f['placa_vehiculo']} - {f.get('marca', '')} {f.get('linea', '')}")
             placa_vehiculo = st.selectbox(
                 "Seleccionar Vehículo",
                 options=df_vehiculos['placa_vehiculo'].values,
-                format_func=lambda x: f"{x} - {df_vehiculos[df_vehiculos['placa_vehiculo']==x]['marca'].values[0]} {df_vehiculos[df_vehiculos['placa_vehiculo']==x]['linea'].values[0]}",
+                format_func=lambda x: textos_alin.get(x, x),
                 key="alineacion_placa"
             )
 
@@ -3458,10 +3529,15 @@ def registrar_alineacion(embedded=False):
             avisar_y_recargar('alineacion', f"✅ Alineación {nuevo_id} registrada para el vehículo {placa_vehiculo}",
                               limpiar=['alineacion_placa', 'alineacion_km', 'alineacion_obs'])
 
-    with tab2:
+    if tab2:
         st.subheader("Historial de Alineaciones")
 
-        df_alineaciones = leer_hoja(SHEET_ALINEACIONES)
+        # Solo las alineaciones de los clientes accesibles (filtrado en el servidor)
+        nits_alin = [str(c).strip() for c in clientes_acceso]
+        if len(nits_alin) == 1:
+            df_alineaciones = leer_filtrado(SHEET_ALINEACIONES, eq={'nit_cliente': nits_alin[0]})
+        else:
+            df_alineaciones = leer_filtrado(SHEET_ALINEACIONES, in_=('nit_cliente', nits_alin))
 
         if not df_alineaciones.empty:
             # Filtrar por clientes accesibles
@@ -3489,13 +3565,10 @@ def rotacion_completa():
 
     mostrar_aviso('rotacion')
 
-    df_llantas = leer_hoja_fresco(SHEET_LLANTAS)
+    # Vehículos: tabla pequeña en caché. Las llantas se consultan en el servidor
+    # cuando ya se eligió el vehículo.
     df_vehiculos = leer_hoja(SHEET_VEHICULOS)
-
-    clientes_acceso = obtener_clientes_accesibles()
-    df_vehiculos = filtrar_por_clientes(df_vehiculos, 'nit_cliente', clientes_acceso)
-    df_vehiculos = filtrar_cliente(df_vehiculos, 'nit_cliente', cliente_servicios())
-    df_llantas = filtrar_por_clientes(df_llantas, 'nit_cliente', clientes_acceso)
+    df_vehiculos = filtrar_por_clientes(df_vehiculos, 'nit_cliente', nits_servicios())
 
     if df_vehiculos.empty:
         st.warning("⚠️ No hay vehículos registrados para tus clientes")
@@ -3521,10 +3594,12 @@ def rotacion_completa():
     st.divider()
 
     # Seleccionar vehículo
+    textos_rot = etiquetas(df_vehiculos_activos, 'placa_vehiculo',
+                           lambda f: f"{f['placa_vehiculo']} - {f.get('marca', '')}")
     placa_vehiculo = st.selectbox(
         "🚛 Seleccionar Vehículo",
         options=df_vehiculos_activos['placa_vehiculo'].values,
-        format_func=lambda x: f"{x} - {df_vehiculos_activos[df_vehiculos_activos['placa_vehiculo']==x]['marca'].values[0] if 'marca' in df_vehiculos_activos.columns else ''}",
+        format_func=lambda x: textos_rot.get(x, x),
         key="rot_placa"
     )
 
@@ -3538,14 +3613,11 @@ def rotacion_completa():
 
     st.info(f"🚛 Vehículo: **{placa_vehiculo}** | {marca_rot} {linea_rot} | Tipología: **{tipologia_rot}** | 📏 Km inicial: **{km_ini_rot:,.0f}**")
 
-    # Filtrar llantas montadas en este vehículo
-    col_placa = 'placa_actual' if 'placa_actual' in df_llantas.columns else 'placa_vehiculo'
-    col_pos = 'posicion_actual' if 'posicion_actual' in df_llantas.columns else 'pos_final'
-
-    llantas_vehiculo = df_llantas[
-        (df_llantas['disponibilidad'] == 'al_piso') &
-        (df_llantas[col_placa].astype(str) == str(placa_vehiculo))
-    ].copy()
+    # Llantas montadas en este vehículo (filtradas en el servidor, datos frescos)
+    col_pos = 'posicion_actual'
+    llantas_vehiculo = leer_filtrado(SHEET_LLANTAS, COLS_LLANTA_SERVICIOS,
+                                     eq={'disponibilidad': 'al_piso', 'placa_actual': str(placa_vehiculo)})
+    llantas_vehiculo = filtrar_por_clientes(llantas_vehiculo, 'nit_cliente', obtener_clientes_accesibles())
 
     if llantas_vehiculo.empty:
         st.warning(f"⚠️ No hay llantas montadas en el vehículo {placa_vehiculo}")
@@ -3745,27 +3817,27 @@ def servicios_integrados():
     # Un solo filtro de cliente para todas las pestañas de servicios
     st.session_state['_srv_cliente_nit'] = selector_cliente("srv_filtro_cliente")
 
-    tab_srv, tab_montaje, tab_desmontaje, tab_alineacion, tab_rotacion = st.tabs([
+    tab_srv, tab_montaje, tab_desmontaje, tab_alineacion, tab_rotacion = pestanas([
         "🛠️ Registro de Servicio",
         "🔧 Montaje",
-        "🔽 Desmontaje",
+        SECCION_DESMONTAJE,
         "📐 Alineación",
         "🔄 Rotación Completa"
-    ])
+    ], key="sec_servicios")
 
-    with tab_srv:
+    if tab_srv:
         registrar_servicios(embedded=True)
 
-    with tab_montaje:
+    if tab_montaje:
         montaje_llantas(embedded=True)
 
-    with tab_desmontaje:
+    if tab_desmontaje:
         desmontaje_llantas(embedded=True)
 
-    with tab_alineacion:
+    if tab_alineacion:
         registrar_alineacion(embedded=True)
 
-    with tab_rotacion:
+    if tab_rotacion:
         rotacion_completa()
 
 
@@ -3775,9 +3847,9 @@ def reportes():
     st.image("https://elchorroco.wordpress.com/wp-content/uploads/2025/10/megallanta-logo.png", width=200)
     st.header("📊 Reportes y Análisis")
     
-    tab1, tab2, tab3, tab4, tab5 = st.tabs(["📈 Desgaste de Llantas", "🛠️ Servicios por Llanta", "🚛 Servicios por Vehículo", "📊 Estado de Flota", "📥 Exportar Datos"])
+    tab1, tab2, tab3, tab4, tab5 = pestanas(["📈 Desgaste de Llantas", "🛠️ Servicios por Llanta", "🚛 Servicios por Vehículo", "📊 Estado de Flota", "📥 Exportar Datos"], key="sec_reportes")
     
-    with tab1:
+    if tab1:
         st.subheader("Análisis de Desgaste")
         
         df_servicios = leer_hoja(SHEET_SERVICIOS)
@@ -3833,7 +3905,7 @@ def reportes():
                 columnas_reporte = [col for col in ['id_servicio', 'fecha', 'kilometraje', 'profundidad_1', 'profundidad_2', 'profundidad_3', 'pos_final', 'comentario_fvu'] if col in servicios_llanta.columns]
                 st.dataframe(servicios_llanta[columnas_reporte], use_container_width=True, hide_index=True)
     
-    with tab2:
+    if tab2:
         st.subheader("Servicios por Llanta")
         
         df_servicios = leer_hoja(SHEET_SERVICIOS)
@@ -3865,7 +3937,7 @@ def reportes():
         else:
             st.info("No hay servicios registrados")
     
-    with tab3:
+    if tab3:
         st.subheader("Servicios por Vehículo")
         
         df_servicios = leer_hoja(SHEET_SERVICIOS)
@@ -3902,7 +3974,7 @@ def reportes():
         else:
             st.info("No hay servicios registrados")
     
-    with tab4:
+    if tab4:
         st.subheader("Estado General de la Flota")
         
         df_llantas = leer_hoja(SHEET_LLANTAS)
@@ -3940,14 +4012,18 @@ def reportes():
             
             st.write("**Llantas por Vehículo**")
             if not df_vehiculos.empty:
-                vehiculos_con_llantas = df_llantas[df_llantas['placa_vehiculo'] != ''].groupby('placa_vehiculo').size().reset_index(name='cantidad_llantas')
+                # Las llantas guardan la placa en 'placa_actual' (cuentan solo las montadas)
+                montadas = df_llantas[(df_llantas['disponibilidad'] == 'al_piso') & (df_llantas['placa_actual'].astype(str) != '')]
+                vehiculos_con_llantas = (montadas.groupby('placa_actual').size()
+                                         .reset_index(name='cantidad_llantas')
+                                         .rename(columns={'placa_actual': 'placa_vehiculo'}))
                 vehiculos_info = df_vehiculos.merge(vehiculos_con_llantas, on='placa_vehiculo', how='left')
-                vehiculos_info['cantidad_llantas'].fillna(0, inplace=True)
+                vehiculos_info['cantidad_llantas'] = vehiculos_info['cantidad_llantas'].fillna(0).astype(int)
                 st.dataframe(vehiculos_info[['placa_vehiculo', 'marca', 'linea', 'tipologia', 'frente', 'estado', 'cantidad_llantas']], use_container_width=True, hide_index=True)
         else:
             st.info("No hay llantas registradas o no tienes acceso")
     
-    with tab5:
+    if tab5:
         st.subheader("Exportar Datos")
 
         st.write("Descarga los datos en formato CSV para análisis externo")
@@ -4098,9 +4174,9 @@ def gestion_usuarios():
     if not verificar_permiso(1):
         return
     
-    tab1, tab2, tab3 = st.tabs(["➕ Crear Usuario", "📋 Ver Usuarios", "✏️ Editar/Eliminar"])
+    tab1, tab2, tab3 = pestanas(["➕ Crear Usuario", "📋 Ver Usuarios", "✏️ Editar/Eliminar"], key="sec_usuarios")
 
-    with tab1:
+    if tab1:
         st.subheader("Crear Nuevo Usuario")
         mostrar_aviso('usuario')
 
@@ -4160,7 +4236,7 @@ def gestion_usuarios():
                     avisar_y_recargar('usuario', f"✅ Usuario {nuevo_usuario} creado con éxito - ID: {id_usuario}",
                                       limpiar=['crear_nuevo_usuario', 'crear_nombre_completo', 'crear_password'])
     
-    with tab2:
+    if tab2:
         df_usuarios = leer_hoja(SHEET_USUARIOS)
         df_clientes = leer_hoja(SHEET_CLIENTES)
         
@@ -4192,7 +4268,7 @@ def gestion_usuarios():
         - **Nivel 4 (Admin Cliente)**: Vehículos, Llantas, Estado, Montaje, Servicios, Desmontaje, Reportes, Editar (solo clientes asignados, NO gestión de clientes)
         """)
 
-    with tab3:
+    if tab3:
         st.subheader("Editar o Eliminar Usuario")
         mostrar_aviso('ed_usuario')
 
@@ -4303,8 +4379,11 @@ def gestion_usuarios():
 def main():
     """Función principal del sistema"""
     
-    inicializar_datos()
-    
+    # Solo una vez por sesión (antes leía la tabla usuarios en cada recarga)
+    if not st.session_state.get('_datos_inicializados'):
+        inicializar_datos()
+        st.session_state['_datos_inicializados'] = True
+
     if 'logged_in' not in st.session_state:
         st.session_state['logged_in'] = False
     
