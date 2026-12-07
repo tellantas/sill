@@ -654,6 +654,9 @@ def _prepare_for_write(df: pd.DataFrame, nombre_hoja: str) -> pd.DataFrame:
         # Solo mantener columnas que existen en la tabla
         df = df[[c for c in df.columns if c in valid_cols]]
 
+    # Columnas que calcula la base de datos (no se pueden escribir)
+    df = df.drop(columns=[c for c in _COLUMNAS_CALCULADAS if c in df.columns])
+
     # Reemplazar NaN/NaT/None con None de Python (compatible JSON)
     df = df.replace({np.nan: None, pd.NaT: None})
     df = df.where(df.notna(), None)
@@ -697,6 +700,9 @@ def _prepare_for_write(df: pd.DataFrame, nombre_hoja: str) -> pd.DataFrame:
 
     return df
 
+
+# Columnas generadas por la base de datos (p. ej. fecha_dt, Fase 2): nunca se envían al escribir
+_COLUMNAS_CALCULADAS = {"fecha_dt"}
 
 # Cache de columnas por tabla
 _table_columns_cache: dict = {}
