@@ -175,11 +175,12 @@ _IN_MAX_LIMITE = 300
 
 def leer_filtrado(nombre_hoja: str, columnas: str = "*", eq: dict | None = None,
                   in_: tuple | None = None, orden: str | None = None, desc: bool = False,
-                  limite: int | None = None) -> pd.DataFrame:
+                  limite: int | None = None, rango: dict | None = None) -> pd.DataFrame:
     """
     Lee solo las filas que cumplen los filtros, aplicados en el servidor.
       eq:     {"columna": valor, ...}        → columna = valor
       in_:    ("columna", [valores, ...])    → columna IN (valores), por lotes
+      rango:  {"columna": (desde, hasta)}    → desde <= columna <= hasta (None = sin límite)
       orden/desc/limite: trae solo las primeras `limite` filas en ese orden.
                          Con limite, in_ va en una sola consulta (máx. _IN_MAX_LIMITE valores).
     """
@@ -189,6 +190,11 @@ def leer_filtrado(nombre_hoja: str, columnas: str = "*", eq: dict | None = None,
     def _aplicar_eq(q):
         for col, val in (eq or {}).items():
             q = q.eq(col, val)
+        for col, (desde, hasta) in (rango or {}).items():
+            if desde is not None:
+                q = q.gte(col, str(desde))
+            if hasta is not None:
+                q = q.lte(col, str(hasta))
         return q
 
     if limite is not None:
@@ -334,6 +340,30 @@ def siguiente_id(nombre_hoja: str, columna: str, prefijo: str, ancho_app: int) -
     """Siguiente ID libre para `prefijo`, respetando el ancho existente."""
     maximo, ancho = consecutivo_y_ancho(nombre_hoja, columna, prefijo)
     return formatear_consecutivo(prefijo, maximo + 1, ancho_app, ancho)
+
+
+# ─────────────────────────────────────────────────────────────
+# Funciones de la base de datos (operaciones "todo o nada")
+# ─────────────────────────────────────────────────────────────
+
+class ErrorOperacion(Exception):
+    """Error que devuelve una función de la base de datos (mensaje para el usuario)."""
+
+
+def llamar_funcion(nombre: str, parametros: dict):
+    """
+    Ejecuta una función de Postgres (sill_montar_llanta, sill_desmontar_llanta,
+    sill_rotar_llantas...) en una sola transacción: si falla no queda nada a
+    medias. Lanza ErrorOperacion con el mensaje de la base de datos.
+    """
+    sb = get_supabase_client()
+    try:
+        return sb.rpc(nombre, parametros).execute().data
+    except Exception as e:
+        mensaje = getattr(e, "message", None)
+        if not mensaje and e.args and isinstance(e.args[0], dict):
+            mensaje = e.args[0].get("message")
+        raise ErrorOperacion(mensaje or str(e)) from e
 
 
 # ─────────────────────────────────────────────────────────────

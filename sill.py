@@ -7,7 +7,8 @@ from db import (leer_hoja, leer_hoja_fresco, escribir_hoja, get_supabase_client,
                 validar_carga_masiva, agregar_registros, contar_filas,
                 leer_filtrado, leer_registro, insertar_filas, actualizar_fila,
                 guardar_filas, eliminar_fila, max_consecutivo,
-                consecutivo_y_ancho, formatear_consecutivo, siguiente_id)
+                consecutivo_y_ancho, formatear_consecutivo, siguiente_id,
+                llamar_funcion, ErrorOperacion)
 
 # Nombres de las tablas (compatibilidad con código existente)
 SHEET_CLIENTES = "clientes"
@@ -2699,105 +2700,26 @@ def montaje_llantas(embedded=False):
         elif kilometraje <= 0:
             st.error("Debes ingresar el kilometraje actual del vehículo")
         else:
-            # Re-verificar con datos frescos, leyendo solo lo necesario
-            llanta_fresca = leer_registro(SHEET_LLANTAS, id_llanta)
-            if llanta_fresca is None:
-                st.error(f"⚠️ No se encontró la llanta **{id_llanta}**.")
-                st.stop()
-            disp_fresca = llanta_fresca.get('disponibilidad', '')
-            if not (disp_fresca in ('llanta_nueva', 'recambio') or
-                    (disp_fresca == 'reencauche' and llanta_fresca.get('estado_reencauche', '') == 'aprobado')):
-                st.error(f"⚠️ La llanta **{id_llanta}** ya no está disponible (estado actual: {disp_fresca}). No se puede montar.")
-                st.stop()
-
-            llantas_fresh = leer_filtrado(SHEET_LLANTAS, 'id_llanta,posicion_actual',
-                                          eq={'disponibilidad': 'al_piso', 'placa_actual': str(placa_vehiculo)})
-            for _, row_f in llantas_fresh.iterrows():
-                pos_raw_f = row_f.get('posicion_actual', '')
-                try:
-                    p_f = str(int(float(pos_raw_f)))
-                except (ValueError, TypeError):
-                    p_f = str(pos_raw_f).strip().upper() if not pd.isna(pos_raw_f) else ''
-                if p_f and p_f not in ('nan', '') and p_f == posicion_normalizada:
-                    st.error(f"⚠️ La posición **{posicion_normalizada}** fue ocupada recientemente por la llanta **{row_f['id_llanta']}**. No se puede montar.")
-                    st.stop()
-
-            # Obtener vida actual de la llanta
-            vida_actual = llanta_fresca.get('vida_actual', 1)
-            vida_actual = int(vida_actual) if pd.notna(vida_actual) else 1
-
-            # Actualizar SOLO esta llanta (antes se reescribía la tabla completa)
+            # Todo en la base de datos y en una sola transacción: valida que la
+            # llanta siga disponible y la posición libre, actualiza la llanta y
+            # crea el movimiento (_M) y el servicio (_S). Si algo falla no se
+            # guarda nada.
             try:
-                actualizar_fila(SHEET_LLANTAS, id_llanta, {
-                    'disponibilidad': 'al_piso',
-                    'placa_actual': placa_vehiculo,
-                    'posicion_actual': posicion,
-                    'estado_reencauche': '',
-                    'km_ultimo_montaje': kilometraje,
-                    'fecha_modificacion': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                res = llamar_funcion('sill_montar_llanta', {
+                    'p_id_llanta': str(id_llanta),
+                    'p_placa': str(placa_vehiculo),
+                    'p_posicion': posicion,
+                    'p_kilometraje': kilometraje,
+                    'p_orden_trabajo': orden_trabajo or '',
+                    'p_planilla': planilla or '',
+                    'p_operario': operario or '',
+                    'p_usuario': st.session_state.get('usuario', 'sistema'),
+                    'p_fecha': datetime.now().date().isoformat(),
                 })
-            except Exception as e:
-                st.error(f"❌ No se pudo montar la llanta: {e}")
+            except ErrorOperacion as e:
+                st.error(f"⚠️ No se pudo montar la llanta: {e}")
                 st.stop()
-
-            # Crear movimiento de montaje (_M: historial de movimientos)
-            if not crear_movimiento(
-                id_llanta=id_llanta,
-                tipo='montaje',
-                vida=vida_actual,
-                placa_vehiculo=placa_vehiculo,
-                posicion=posicion,
-                kilometraje=kilometraje,
-                orden_trabajo=orden_trabajo,
-                planilla=planilla,
-                operario=operario,
-                nit_cliente=nit_cliente_vehiculo
-            ):
-                st.stop()
-
-            # Crear registro en servicios para el montaje (_S: historial de servicios)
-            tipologia = vehiculo_seleccionado.iloc[0].get('tipologia', '') if not vehiculo_seleccionado.empty else ''
-
-            # Generar ID de servicio
-            id_servicio = generar_id_servicio(nit_cliente_vehiculo)
-
-            nuevo_servicio = {
-                'id_servicio': id_servicio,
-                'orden_trabajo': orden_trabajo,
-                'planilla': planilla,
-                'fecha': datetime.now().strftime("%d/%m/%Y"),
-                'id_llanta': id_llanta,
-                'placa_vehiculo': placa_vehiculo,
-                'posicion': posicion,
-                'vida': vida_actual,
-                'tipologia': tipologia,
-                'tipo_servicio': 'montaje',
-                'disponibilidad': 'al_piso',
-                'kilometraje': kilometraje,
-                'rotacion': 'No',
-                'posicion_nueva': '',
-                'profundidad_1': 0,
-                'profundidad_2': 0,
-                'profundidad_3': 0,
-                'balanceo': 'No',
-                'reparacion': 'No',
-                'despinche': 'No',
-                'regrabacion': 'No',
-                'torqueo': 'No',
-                'inspeccion': 'No',
-                'insumos': '',
-                'comentario_fvu': '',
-                'operario': operario,
-                'usuario_registro': st.session_state['usuario'],
-                'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            }
-
-            # INSERT de una sola fila (antes se reescribían todos los servicios)
-            try:
-                insertar_filas(SHEET_SERVICIOS, [nuevo_servicio])
-            except Exception as e:
-                st.error(f"❌ La llanta quedó montada y el movimiento registrado, pero no se pudo guardar el servicio de montaje: {e}")
-                st.stop()
+            id_servicio = (res or {}).get('id_servicio', '')
 
             avisar_y_recargar(
                 'montaje',
@@ -3135,11 +3057,18 @@ def registrar_servicios(embedded=False):
     if filtro_id_llanta != 'Todas':
         eq_hist['id_llanta'] = filtro_id_llanta
 
+    # Rango de fechas: se filtra en el servidor con fecha_dt (fecha real,
+    # sirve para los dos formatos de "fecha": dd/mm/aaaa y aaaa-mm-dd)
+    rango_hist = None
+    if filtro_fecha_ini or filtro_fecha_fin:
+        rango_hist = {'fecha_dt': (filtro_fecha_ini.isoformat() if filtro_fecha_ini else None,
+                                   filtro_fecha_fin.isoformat() if filtro_fecha_fin else None)}
+
     LIMITE_HISTORIAL = 2000
     limitado = not eq_hist
     if eq_hist:
         # Historial completo del vehículo / llanta elegidos
-        df_servicios = leer_filtrado(SHEET_SERVICIOS, cols_hist, eq=eq_hist)
+        df_servicios = leer_filtrado(SHEET_SERVICIOS, cols_hist, eq=eq_hist, rango=rango_hist)
     else:
         # Solo los más recientes. Si la lista de placas es corta se filtra en el
         # servidor; si no, se traen los más recientes y se filtra aquí.
@@ -3148,7 +3077,7 @@ def registrar_servicios(embedded=False):
         if in_placas is not None and not placas_filtro:
             df_servicios = pd.DataFrame()
         else:
-            df_servicios = leer_filtrado(SHEET_SERVICIOS, cols_hist, in_=in_placas,
+            df_servicios = leer_filtrado(SHEET_SERVICIOS, cols_hist, in_=in_placas, rango=rango_hist,
                                          orden='timestamp', desc=True, limite=LIMITE_HISTORIAL)
     n_consultados = len(df_servicios)
     if not df_servicios.empty:
@@ -3169,14 +3098,6 @@ def registrar_servicios(embedded=False):
 
     # Filtros que se aplican sobre los registros consultados
     df_resultado = df_servicios.copy()
-
-    if filtro_fecha_ini or filtro_fecha_fin:
-        fecha_dt = pd.to_datetime(df_resultado['fecha'], format='%d/%m/%Y', errors='coerce')
-        if filtro_fecha_ini:
-            df_resultado = df_resultado[fecha_dt >= pd.Timestamp(filtro_fecha_ini)]
-            fecha_dt = fecha_dt[df_resultado.index]
-        if filtro_fecha_fin:
-            df_resultado = df_resultado[fecha_dt <= pd.Timestamp(filtro_fecha_fin)]
 
     if filtro_tipo != 'Todos':
         df_resultado = df_resultado[df_resultado['tipo_servicio'] == filtro_tipo]
@@ -3290,112 +3211,32 @@ def desmontaje_llantas(embedded=False):
         elif nueva_disponibilidad == 'FVU' and not razon_fvu:
             st.error("Debes especificar la razón del desecho")
         else:
-            # Leer solo esta llanta, con datos frescos
-            llanta_data = leer_registro(SHEET_LLANTAS, id_llanta)
-            if llanta_data is None or llanta_data.get('disponibilidad', '') != 'al_piso':
-                st.error(f"⚠️ La llanta **{id_llanta}** ya no está montada. Recarga la página.")
-                st.stop()
-
-            # Calcular kilómetros recorridos y sumar a kilometros_totales
-            km_ultimo_montaje = float(llanta_data.get('km_ultimo_montaje', 0)) if pd.notna(llanta_data.get('km_ultimo_montaje', 0)) else 0
-            kilometros_totales_actual = float(llanta_data.get('kilometros_totales', 0)) if pd.notna(llanta_data.get('kilometros_totales', 0)) else 0
-
-            # Calcular km recorridos en este período
-            km_recorridos = max(0, kilometraje - km_ultimo_montaje)
-            nuevo_total_km = kilometros_totales_actual + km_recorridos
-
-            # Limpiar placa y posición actuales
-            cambios_llanta = {
-                'placa_actual': '',
-                'posicion_actual': '',
-                'kilometros_totales': nuevo_total_km,
-                'fecha_modificacion': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            }
-
-            observaciones = ''
-            if nueva_disponibilidad == 'reencauche':
-                cambios_llanta['disponibilidad'] = 'reencauche'
-                cambios_llanta['estado_reencauche'] = 'condicionada_planta'
-                mensaje = f"✅ Llanta ID {id_llanta} desmontada. Estado: REENCAUCHE - Condicionada en planta"
-            elif nueva_disponibilidad == 'FVU':
-                cambios_llanta['disponibilidad'] = 'FVU'
-                cambios_llanta['estado_reencauche'] = ''
-                observaciones = f"FVU: {razon_fvu}"
-                mensaje = f"✅ Llanta ID {id_llanta} desmontada. Estado: FVU (Fin de vida útil)"
-            else:
-                cambios_llanta['disponibilidad'] = 'recambio'
-                cambios_llanta['estado_reencauche'] = ''
-                mensaje = f"✅ Llanta ID {id_llanta} desmontada. Estado: RECAMBIO (Disponible)"
-
-            # Actualizar SOLO esta llanta (antes se reescribía la tabla completa)
+            # Todo en la base de datos y en una sola transacción: valida que la
+            # llanta siga montada, suma los km recorridos, actualiza la llanta y
+            # crea el movimiento (_M) y el servicio (_S).
             try:
-                actualizar_fila(SHEET_LLANTAS, id_llanta, cambios_llanta)
-            except Exception as e:
-                st.error(f"❌ No se pudo desmontar la llanta: {e}")
+                res = llamar_funcion('sill_desmontar_llanta', {
+                    'p_id_llanta': str(id_llanta),
+                    'p_nueva_disponibilidad': nueva_disponibilidad,
+                    'p_kilometraje': kilometraje,
+                    'p_razon_fvu': razon_fvu or '',
+                    'p_orden_trabajo': orden_trabajo or '',
+                    'p_planilla': planilla or '',
+                    'p_operario': operario or '',
+                    'p_usuario': st.session_state.get('usuario', 'sistema'),
+                    'p_fecha': datetime.now().date().isoformat(),
+                })
+            except ErrorOperacion as e:
+                st.error(f"⚠️ No se pudo desmontar la llanta: {e}")
                 st.stop()
-
-            # Crear movimiento de desmontaje (_M: historial de movimientos)
-            if not crear_movimiento(
-                id_llanta=id_llanta,
-                tipo='desmontaje',
-                vida=vida_actual,
-                placa_vehiculo=placa_actual,
-                posicion=posicion_actual,
-                kilometraje=kilometraje,
-                nueva_disponibilidad=nueva_disponibilidad,
-                observaciones=observaciones,
-                orden_trabajo=orden_trabajo,
-                planilla=planilla,
-                operario=operario,
-                nit_cliente=nit_cliente_llanta
-            ):
-                st.stop()
-
-            # Crear registro en servicios para el desmontaje (_S: historial de servicios)
-            vehiculo_srv = leer_filtrado(SHEET_VEHICULOS, 'placa_vehiculo,tipologia',
-                                         eq={'placa_vehiculo': str(placa_actual)})
-            tipologia = vehiculo_srv.iloc[0].get('tipologia', '') if not vehiculo_srv.empty else ''
-
-            # Generar ID de servicio
-            id_servicio = generar_id_servicio(nit_cliente_llanta)
-
-            nuevo_servicio = {
-                'id_servicio': id_servicio,
-                'orden_trabajo': orden_trabajo,
-                'planilla': planilla,
-                'fecha': datetime.now().strftime("%d/%m/%Y"),
-                'id_llanta': id_llanta,
-                'placa_vehiculo': placa_actual,
-                'posicion': posicion_actual,
-                'vida': vida_actual,
-                'tipologia': tipologia,
-                'tipo_servicio': 'desmontaje',
-                'disponibilidad': nueva_disponibilidad,
-                'kilometraje': kilometraje,
-                'rotacion': 'No',
-                'posicion_nueva': '',
-                'profundidad_1': 0,
-                'profundidad_2': 0,
-                'profundidad_3': 0,
-                'balanceo': 'No',
-                'reparacion': 'No',
-                'despinche': 'No',
-                'regrabacion': 'No',
-                'torqueo': 'No',
-                'inspeccion': 'No',
-                'insumos': '',
-                'comentario_fvu': observaciones,
-                'operario': operario,
-                'usuario_registro': st.session_state['usuario'],
-                'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-            }
-
-            # INSERT de una sola fila (antes se reescribían todos los servicios)
-            try:
-                insertar_filas(SHEET_SERVICIOS, [nuevo_servicio])
-            except Exception as e:
-                st.error(f"❌ La llanta quedó desmontada y el movimiento registrado, pero no se pudo guardar el servicio de desmontaje: {e}")
-                st.stop()
+            res = res or {}
+            id_servicio = res.get('id_servicio', '')
+            km_recorridos = float(res.get('km_recorridos') or 0)
+            nuevo_total_km = float(res.get('kilometros_totales') or 0)
+            mensaje = {
+                'reencauche': f"✅ Llanta ID {id_llanta} desmontada. Estado: REENCAUCHE - Condicionada en planta",
+                'FVU': f"✅ Llanta ID {id_llanta} desmontada. Estado: FVU (Fin de vida útil)",
+            }.get(nueva_disponibilidad, f"✅ Llanta ID {id_llanta} desmontada. Estado: RECAMBIO (Disponible)")
 
             avisar_y_recargar(
                 'desmontaje',
@@ -3701,97 +3542,29 @@ def rotacion_completa():
         if kilometraje <= 0:
             st.error("Debes ingresar el kilometraje actual del vehículo")
         else:
-            tipologia = vehiculo_data.get('tipologia', '')
+            cambios = [{'id_llanta': id_ll, 'posicion_nueva': nueva_pos}
+                       for id_ll, nueva_pos in nuevas_posiciones.items()
+                       if nueva_pos != posiciones_actuales[id_ll]]
 
-            llantas_rotadas = []
-            for id_ll, nueva_pos in nuevas_posiciones.items():
-                pos_anterior = posiciones_actuales[id_ll]
-                if nueva_pos != pos_anterior:
-                    llantas_rotadas.append({
-                        'id_llanta': id_ll,
-                        'pos_anterior': pos_anterior,
-                        'pos_nueva': nueva_pos
-                    })
-
-            # Actualizar SOLO las llantas rotadas (antes se reescribía la tabla completa)
+            # Todo en la base de datos y en una sola transacción: mueve las
+            # llantas (sin chocar al intercambiar posiciones), verifica que no
+            # queden posiciones repetidas y crea los servicios (_S) y
+            # movimientos (_M). Si algo falla no se guarda nada.
             try:
-                for ll_rot in llantas_rotadas:
-                    actualizar_fila(SHEET_LLANTAS, ll_rot['id_llanta'], {
-                        'posicion_actual': ll_rot['pos_nueva'],
-                        'fecha_modificacion': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                    })
-            except Exception as e:
-                st.error(f"❌ No se pudo completar la rotación: {e}")
-                st.stop()
-
-            # Crear un registro de servicio por cada llanta rotada.
-            # El máximo actual se consulta una vez en el servidor y se va
-            # incrementando para que cada llanta reciba un ID distinto.
-            prefijo_servicio = obtener_id_cliente(nit_cliente) + '_S'
-            consecutivo, ancho_ids = consecutivo_y_ancho(SHEET_SERVICIOS, 'id_servicio', prefijo_servicio)
-            nuevos_servicios = []
-            for ll_rot in llantas_rotadas:
-                consecutivo += 1
-                id_servicio = formatear_consecutivo(prefijo_servicio, consecutivo, 4, ancho_ids)
-
-                # Obtener vida actual
-                llanta_row = llantas_vehiculo[llantas_vehiculo['id_llanta'].astype(str) == ll_rot['id_llanta']]
-                vida = int(llanta_row['vida_actual'].values[0]) if not llanta_row.empty and 'vida_actual' in llanta_row.columns and pd.notna(llanta_row['vida_actual'].values[0]) else 1
-                ll_rot['vida'] = vida
-
-                nuevos_servicios.append({
-                    'id_servicio': id_servicio,
-                    'orden_trabajo': orden_trabajo,
-                    'planilla': planilla,
-                    'fecha': datetime.now().strftime("%d/%m/%Y"),
-                    'id_llanta': ll_rot['id_llanta'],
-                    'placa_vehiculo': placa_vehiculo,
-                    'posicion': ll_rot['pos_anterior'],
-                    'vida': vida,
-                    'tipologia': tipologia,
-                    'tipo_servicio': 'rotacion',
-                    'disponibilidad': 'al_piso',
-                    'kilometraje': kilometraje,
-                    'rotacion': 'Sí',
-                    'posicion_nueva': ll_rot['pos_nueva'],
-                    'profundidad_1': 0,
-                    'profundidad_2': 0,
-                    'profundidad_3': 0,
-                    'balanceo': 'No',
-                    'reparacion': 'No',
-                    'despinche': 'No',
-                    'regrabacion': 'No',
-                    'torqueo': 'No',
-                    'inspeccion': 'No',
-                    'insumos': '',
-                    'comentario_fvu': '',
-                    'operario': operario,
-                    'usuario_registro': st.session_state['usuario'],
-                    'timestamp': datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                res = llamar_funcion('sill_rotar_llantas', {
+                    'p_placa': str(placa_vehiculo),
+                    'p_kilometraje': kilometraje,
+                    'p_cambios': cambios,
+                    'p_orden_trabajo': orden_trabajo or '',
+                    'p_planilla': planilla or '',
+                    'p_operario': operario or '',
+                    'p_usuario': st.session_state.get('usuario', 'sistema'),
+                    'p_fecha': datetime.now().date().isoformat(),
                 })
-
-            # INSERT solo de las filas nuevas (antes se reescribían todos los servicios)
-            try:
-                insertar_filas(SHEET_SERVICIOS, nuevos_servicios)
-            except Exception as e:
-                st.error(f"❌ Las posiciones quedaron actualizadas, pero no se pudieron guardar los servicios de rotación: {e}")
+            except ErrorOperacion as e:
+                st.error(f"⚠️ No se pudo completar la rotación: {e}")
                 st.stop()
-
-            # Crear movimientos de rotación
-            for ll_rot in llantas_rotadas:
-                crear_movimiento(
-                    id_llanta=ll_rot['id_llanta'],
-                    tipo='rotacion',
-                    vida=ll_rot['vida'],
-                    placa_vehiculo=placa_vehiculo,
-                    posicion=ll_rot['pos_nueva'],
-                    kilometraje=kilometraje,
-                    observaciones=f"Rotación: {ll_rot['pos_anterior']} → {ll_rot['pos_nueva']}",
-                    orden_trabajo=orden_trabajo,
-                    planilla=planilla,
-                    operario=operario,
-                    nit_cliente=nit_cliente
-                )
+            llantas_rotadas = (res or {}).get('rotadas', [])
 
             resumen = " | ".join([f"{ll['id_llanta']}: {ll['pos_anterior']}→{ll['pos_nueva']}" for ll in llantas_rotadas])
             avisar_y_recargar('rotacion', f"✅ Rotación completada en {placa_vehiculo}: {len(llantas_rotadas)} llanta(s) rotadas  \n📋 {resumen}",
