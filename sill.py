@@ -6,7 +6,8 @@ import json
 from db import (leer_hoja, leer_hoja_fresco, escribir_hoja, get_supabase_client,
                 validar_carga_masiva, agregar_registros, contar_filas,
                 leer_filtrado, leer_registro, insertar_filas, actualizar_fila,
-                guardar_filas, eliminar_fila, max_consecutivo)
+                guardar_filas, eliminar_fila, max_consecutivo,
+                consecutivo_y_ancho, formatear_consecutivo, siguiente_id)
 
 # Nombres de las tablas (compatibilidad con código existente)
 SHEET_CLIENTES = "clientes"
@@ -730,20 +731,17 @@ def generar_id_unico(nit_cliente, frente=None, id_usuario=None, tipo='vehiculo')
         hoja, col_id = SHEET_LLANTAS, 'id_llanta'
 
     # El máximo se consulta en el servidor (sin descargar la tabla)
-    max_num = max_consecutivo(hoja, col_id, prefijo_completo)
-    return f"{prefijo_completo}{max_num + 1:02d}"
+    return siguiente_id(hoja, col_id, prefijo_completo, 2)
 
 def generar_id_servicio(nit_cliente, frente=None):
     """
     Genera ID de servicio basado en id_cliente.
-    Formato: {id_cliente}_S{4 dígitos}  → TR01_S0001
+    Formato: {id_cliente}_S{4 dígitos o los que ya use el cliente}  → TR01_S0001
     """
     id_cliente = obtener_id_cliente(nit_cliente)
 
     prefijo_completo = id_cliente + '_S'
-    max_num = max_consecutivo(SHEET_SERVICIOS, 'id_servicio', prefijo_completo)
-
-    return f"{prefijo_completo}{max_num + 1:04d}"
+    return siguiente_id(SHEET_SERVICIOS, 'id_servicio', prefijo_completo, 4)
 
 def generar_id_alineacion(nit_cliente):
     """
@@ -753,9 +751,7 @@ def generar_id_alineacion(nit_cliente):
     id_cliente = obtener_id_cliente(nit_cliente)
 
     prefijo_completo = id_cliente + '_A'
-    max_num = max_consecutivo(SHEET_ALINEACIONES, 'id_alineacion', prefijo_completo)
-
-    return f"{prefijo_completo}{max_num + 1:03d}"
+    return siguiente_id(SHEET_ALINEACIONES, 'id_alineacion', prefijo_completo, 3)
 
 def generar_id_movimiento(nit_cliente):
     """
@@ -767,9 +763,7 @@ def generar_id_movimiento(nit_cliente):
     # Se consulta la tabla servicios (no la vista): así también cuentan los _M
     # de tipos que la vista no muestra, como aprobacion_reencauche.
     prefijo_completo = id_cliente + '_M'
-    max_num = max_consecutivo(SHEET_SERVICIOS, 'id_servicio', prefijo_completo)
-
-    return f"{prefijo_completo}{max_num + 1:03d}"
+    return siguiente_id(SHEET_SERVICIOS, 'id_servicio', prefijo_completo, 3)
 
 # ============= SISTEMA DE AUTENTICACIÓN =============
 def login():
@@ -3734,11 +3728,11 @@ def rotacion_completa():
             # El máximo actual se consulta una vez en el servidor y se va
             # incrementando para que cada llanta reciba un ID distinto.
             prefijo_servicio = obtener_id_cliente(nit_cliente) + '_S'
-            consecutivo = max_consecutivo(SHEET_SERVICIOS, 'id_servicio', prefijo_servicio)
+            consecutivo, ancho_ids = consecutivo_y_ancho(SHEET_SERVICIOS, 'id_servicio', prefijo_servicio)
             nuevos_servicios = []
             for ll_rot in llantas_rotadas:
                 consecutivo += 1
-                id_servicio = f"{prefijo_servicio}{consecutivo:04d}"
+                id_servicio = formatear_consecutivo(prefijo_servicio, consecutivo, 4, ancho_ids)
 
                 # Obtener vida actual
                 llanta_row = llantas_vehiculo[llantas_vehiculo['id_llanta'].astype(str) == ll_rot['id_llanta']]

@@ -288,21 +288,22 @@ def guardar_filas(nombre_hoja: str, df: pd.DataFrame) -> int:
     return len(registros)
 
 
-def max_consecutivo(nombre_hoja: str, columna: str, prefijo: str, max_digitos: int = 8) -> int:
+def consecutivo_y_ancho(nombre_hoja: str, columna: str, prefijo: str,
+                        max_digitos: int = 8) -> tuple[int, int]:
     """
     Mayor consecutivo numérico de los IDs que empiezan por `prefijo`
-    (p. ej. 'TR01_S' → 'TR01_S0123' da 123), consultado en el servidor.
+    (p. ej. 'TR01_S0123' → 123) y la mayor cantidad de dígitos que ya usa
+    ese prefijo (p. ej. 'SI08_S053617' → 6), consultados en el servidor.
 
     Hace una consulta por cantidad de dígitos y trae solo 1 fila en cada una:
     entre IDs con la misma cantidad de dígitos el orden de texto coincide con
-    el numérico. Equivale a _max_consecutivo_por_prefijo de sill.py sin
-    descargar la tabla.
+    el numérico.
     """
     import re
     sb = get_supabase_client()
     table_name = TABLE_MAP.get(nombre_hoja, nombre_hoja)
     base = re.escape(prefijo)
-    maximo = 0
+    maximo, ancho = 0, 0
     for digitos in range(1, max_digitos + 1):
         patron = f"^{base}[0-9]{{{digitos}}}([^0-9]|$)"
         resp = (sb.table(table_name).select(columna)
@@ -311,7 +312,28 @@ def max_consecutivo(nombre_hoja: str, columna: str, prefijo: str, max_digitos: i
         if resp.data:
             valor = str(resp.data[0][columna])[len(prefijo):len(prefijo) + digitos]
             maximo = max(maximo, int(valor))
-    return maximo
+            ancho = digitos
+    return maximo, ancho
+
+
+def max_consecutivo(nombre_hoja: str, columna: str, prefijo: str, max_digitos: int = 8) -> int:
+    """Mayor consecutivo numérico de los IDs que empiezan por `prefijo`."""
+    return consecutivo_y_ancho(nombre_hoja, columna, prefijo, max_digitos)[0]
+
+
+def formatear_consecutivo(prefijo: str, numero: int, ancho_app: int, ancho_existente: int = 0) -> str:
+    """
+    Arma el ID con relleno de ceros. Usa el ancho mayor entre el de la app y
+    el que ya usa el prefijo (así 'SI08_S053617' sigue con 'SI08_S053618' y
+    no con 'SI08_S53618'). Nunca recorta un número más largo.
+    """
+    return f"{prefijo}{numero:0{max(ancho_app, ancho_existente)}d}"
+
+
+def siguiente_id(nombre_hoja: str, columna: str, prefijo: str, ancho_app: int) -> str:
+    """Siguiente ID libre para `prefijo`, respetando el ancho existente."""
+    maximo, ancho = consecutivo_y_ancho(nombre_hoja, columna, prefijo)
+    return formatear_consecutivo(prefijo, maximo + 1, ancho_app, ancho)
 
 
 # ─────────────────────────────────────────────────────────────
@@ -654,6 +676,9 @@ def _prepare_for_write(df: pd.DataFrame, nombre_hoja: str) -> pd.DataFrame:
         # Solo mantener columnas que existen en la tabla
         df = df[[c for c in df.columns if c in valid_cols]]
 
+    # Columnas que calcula la base de datos (no se pueden escribir)
+    df = df.drop(columns=[c for c in _COLUMNAS_CALCULADAS if c in df.columns])
+
     # Reemplazar NaN/NaT/None con None de Python (compatible JSON)
     df = df.replace({np.nan: None, pd.NaT: None})
     df = df.where(df.notna(), None)
@@ -697,6 +722,9 @@ def _prepare_for_write(df: pd.DataFrame, nombre_hoja: str) -> pd.DataFrame:
 
     return df
 
+
+# Columnas generadas por la base de datos (p. ej. fecha_dt, Fase 2): nunca se envían al escribir
+_COLUMNAS_CALCULADAS = {"fecha_dt"}
 
 # Cache de columnas por tabla
 _table_columns_cache: dict = {}
