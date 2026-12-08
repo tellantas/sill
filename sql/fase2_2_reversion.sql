@@ -16,6 +16,7 @@ drop function if exists sill_desmontar_llanta(text, text, numeric, text, text, t
 drop function if exists sill_montar_llanta(text, text, text, numeric, text, text, text, text, date);
 drop function if exists sill_siguiente_id(text, text, text, int);
 drop function if exists sill_max_consecutivo(text, text, text);
+drop function if exists sill_ancho_consecutivo(text, text, text);
 drop function if exists sill_id_cliente(text);
 
 drop view if exists vw_ultimo_movimiento_llanta;
@@ -41,6 +42,7 @@ drop index if exists idx_llantas_id_patron;
 drop index if exists idx_vehiculos_id_patron;
 drop index if exists idx_servicios_timestamp;
 drop index if exists idx_servicios_mov_llanta_ts;
+drop index if exists idx_servicios_mov_m;
 drop index if exists idx_llantas_nit_disp;
 
 notify pgrst, 'reload schema';

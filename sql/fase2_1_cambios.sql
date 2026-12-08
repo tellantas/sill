@@ -8,7 +8,7 @@
 -- No borra ni modifica datos existentes. Agrega:
 --   1. Índices
 --   2. Columna fecha_dt (fecha real calculada desde el texto "fecha")
---   3. vw_movimientos solo con movimientos _M (quita los _S duplicados)
+--   3. vw_movimientos sin los _S que ya tienen su _M (quita duplicados)
 --   4. Vista vw_ultimo_movimiento_llanta (estado actual por movimiento)
 --   5. Funciones de consecutivos (IDs)
 --   6. Funciones de montaje, desmontaje y rotación (todo o nada)
@@ -36,6 +36,10 @@ create index if not exists idx_servicios_timestamp on servicios ("timestamp" des
 -- Último movimiento de cada llanta
 create index if not exists idx_servicios_mov_llanta_ts on servicios (id_llanta, "timestamp" desc)
   where tipo_servicio in ('montaje', 'desmontaje', 'rotacion', 'aprobacion_reencauche');
+
+-- Movimientos _M (pocas filas): búsqueda del "gemelo" de cada _S
+create index if not exists idx_servicios_mov_m on servicios (id_llanta, tipo_servicio, "timestamp")
+  where id_servicio ~ '(^|_)M[0-9]+';
 
 -- Llantas por cliente y estado (selectores de montaje, desmontaje, servicios)
 create index if not exists idx_llantas_nit_disp on llantas (nit_cliente, disponibilidad);
@@ -77,40 +81,60 @@ create index if not exists idx_alineaciones_fecha_dt on alineaciones (fecha_dt);
 
 
 -- ---------------------------------------------------------------------
--- 3. vw_movimientos SOLO CON MOVIMIENTOS (_M)
+-- 3. vw_movimientos SIN LOS _S DUPLICADOS
 -- ---------------------------------------------------------------------
--- Antes filtraba solo por tipo, así que el registro _S de montaje,
--- desmontaje y rotación aparecía también como movimiento (duplicado).
--- Mismas columnas y en el mismo orden: la app no necesita cambios.
+-- Según el diagnóstico (D1), casi todo el historial de montajes,
+-- desmontajes y rotaciones existe SOLO como registro _S (unos 84.000);
+-- solo los eventos recientes creados por la app tienen además su _M.
+-- Por eso la vista muestra:
+--   · todos los movimientos _M, y
+--   · los _S de movimiento que NO tienen un _M "gemelo".
+-- Gemelo = misma llanta, mismo tipo, mismo kilometraje y registrado con
+-- menos de 1 día de diferencia. Así no se pierde historial y solo
+-- desaparecen los registros que hoy salen dos veces.
+-- Mismas columnas y en el mismo orden: la app y Power BI no cambian.
 create or replace view vw_movimientos as
- select id_servicio as id_movimiento,
-        orden_trabajo,
-        planilla,
-        id_llanta,
-        fecha,
-        tipo_servicio as tipo,
-        vida,
-        placa_vehiculo,
-        posicion,
-        kilometraje,
-        nueva_disponibilidad,
-        marca_reencauche,
-        ref_reencauche,
-        precio_reencauche,
-        observaciones,
-        operario,
-        usuario_registro as usuario
-   from servicios
-  where tipo_servicio = any (array['montaje', 'desmontaje', 'rotacion', 'aprobacion_reencauche'])
-    and id_servicio ~ '(^|_)M[0-9]+';
+ select s.id_servicio as id_movimiento,
+        s.orden_trabajo,
+        s.planilla,
+        s.id_llanta,
+        s.fecha,
+        s.tipo_servicio as tipo,
+        s.vida,
+        s.placa_vehiculo,
+        s.posicion,
+        s.kilometraje,
+        s.nueva_disponibilidad,
+        s.marca_reencauche,
+        s.ref_reencauche,
+        s.precio_reencauche,
+        s.observaciones,
+        s.operario,
+        s.usuario_registro as usuario
+   from servicios s
+  where s.tipo_servicio = any (array['montaje', 'desmontaje', 'rotacion', 'aprobacion_reencauche'])
+    and (s.id_servicio ~ '(^|_)M[0-9]+'
+         or not exists (
+              select 1
+                from servicios m
+               where m.id_llanta = s.id_llanta
+                 and m.tipo_servicio = s.tipo_servicio
+                 and m.kilometraje is not distinct from s.kilometraje
+                 and m.id_servicio ~ '(^|_)M[0-9]+'
+                 and m."timestamp" between s."timestamp" - interval '1 day'
+                                       and s."timestamp" + interval '1 day'));
 
 
 -- ---------------------------------------------------------------------
 -- 4. ÚLTIMO MOVIMIENTO DE CADA LLANTA
 -- ---------------------------------------------------------------------
 -- Una fila por llanta: su movimiento más reciente (dónde está y qué le
--- pasó por última vez). Para "Estado de llantas".
-create or replace view vw_ultimo_movimiento_llanta as
+-- pasó por última vez). Para "Estado de llantas". Usa la misma regla
+-- que vw_movimientos (_M + _S sin gemelo). Orden: fecha real, luego hora
+-- de registro y, en empate, se prefiere el _M.
+-- estado_resultante: disponibilidad en que quedó la llanta.
+drop view if exists vw_ultimo_movimiento_llanta;
+create view vw_ultimo_movimiento_llanta as
 select distinct on (s.id_llanta)
        s.id_llanta,
        s.id_servicio          as id_movimiento,
@@ -120,15 +144,35 @@ select distinct on (s.id_llanta)
        s.placa_vehiculo,
        s.posicion,
        s.nueva_disponibilidad,
+       case s.tipo_servicio
+         when 'montaje'               then 'al_piso'
+         when 'rotacion'              then 'al_piso'
+         when 'desmontaje'            then coalesce(nullif(s.nueva_disponibilidad, ''),
+                                                    nullif(s.disponibilidad, ''))
+         when 'aprobacion_reencauche' then 'recambio'
+       end                    as estado_resultante,
        s.kilometraje,
        s.operario,
        s.usuario_registro     as usuario,
        s."timestamp"
   from servicios s
  where s.tipo_servicio in ('montaje', 'desmontaje', 'rotacion', 'aprobacion_reencauche')
-   and s.id_servicio ~ '(^|_)M[0-9]+'
    and s.id_llanta is not null
- order by s.id_llanta, s."timestamp" desc nulls last, s.id_servicio desc;
+   and (s.id_servicio ~ '(^|_)M[0-9]+'
+        or not exists (
+             select 1
+               from servicios m
+              where m.id_llanta = s.id_llanta
+                and m.tipo_servicio = s.tipo_servicio
+                and m.kilometraje is not distinct from s.kilometraje
+                and m.id_servicio ~ '(^|_)M[0-9]+'
+                and m."timestamp" between s."timestamp" - interval '1 day'
+                                      and s."timestamp" + interval '1 day'))
+ order by s.id_llanta,
+          s.fecha_dt desc nulls last,
+          s."timestamp" desc nulls last,
+          (s.id_servicio ~ '(^|_)M[0-9]+') desc,
+          s.id_servicio desc;
 
 
 -- ---------------------------------------------------------------------
@@ -168,20 +212,47 @@ begin
 end;
 $$;
 
--- Siguiente ID con relleno de ceros (sin recortar si el número ya es más
--- largo). Bloquea el prefijo hasta el final de la transacción para que
--- dos montajes simultáneos no generen el mismo ID.
+-- Cantidad de dígitos que ya usa un prefijo (el ID con más dígitos).
+-- Ej.: si existe 'SI08_S053617', el ancho de 'SI08_S' es 6.
+create or replace function sill_ancho_consecutivo(p_tabla text, p_columna text, p_prefijo text)
+returns int
+language plpgsql stable
+as $$
+declare
+  v_like  text;
+  v_ancho int;
+begin
+  if (p_tabla, p_columna) not in (('servicios', 'id_servicio'), ('alineaciones', 'id_alineacion'),
+                                  ('llantas', 'id_llanta'), ('vehiculos', 'id_vehiculo')) then
+    raise exception 'Tabla/columna no permitida para consecutivos: %.%', p_tabla, p_columna;
+  end if;
+  v_like := replace(replace(replace(p_prefijo, '\', '\\'), '%', '\%'), '_', '\_') || '%';
+  execute format(
+    'select max(length((regexp_match(substr(%1$I, %2$s), ''^([0-9]{1,18})(?![0-9])''))[1]))
+       from %3$I where %1$I like %4$L',
+    p_columna, length(p_prefijo) + 1, p_tabla, v_like)
+  into v_ancho;
+  return coalesce(v_ancho, 0);
+end;
+$$;
+
+-- Siguiente ID con relleno de ceros. El ancho es el mayor entre p_ancho
+-- (el de la app) y el que ya usa ese prefijo, y nunca se recorta un
+-- número más largo. Bloquea el prefijo hasta el final de la transacción
+-- para que dos montajes simultáneos no generen el mismo ID.
 create or replace function sill_siguiente_id(p_tabla text, p_columna text, p_prefijo text, p_ancho int)
 returns text
 language plpgsql volatile
 as $$
 declare
-  n bigint;
+  n       bigint;
+  v_ancho int;
 begin
   perform pg_advisory_xact_lock(hashtext('sill_id:' || p_tabla || ':' || p_prefijo));
   n := sill_max_consecutivo(p_tabla, p_columna, p_prefijo) + 1;
-  return p_prefijo || case when length(n::text) >= p_ancho then n::text
-                           else lpad(n::text, p_ancho, '0') end;
+  v_ancho := greatest(p_ancho, sill_ancho_consecutivo(p_tabla, p_columna, p_prefijo));
+  return p_prefijo || case when length(n::text) >= v_ancho then n::text
+                           else lpad(n::text, v_ancho, '0') end;
 end;
 $$;
 
