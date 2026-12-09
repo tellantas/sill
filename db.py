@@ -86,7 +86,7 @@ _ORDER_COLS = {
     "llantas": "id_llanta",
     "servicios": "id_servicio",
     "usuarios": "id_usuario",
-    "vw_movimientos": "id_servicio",
+    "vw_movimientos": "id_movimiento",
     "alineaciones": "id_alineacion",
 }
 

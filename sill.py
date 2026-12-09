@@ -1354,7 +1354,29 @@ def eliminar_corregir_datos():
                     precio_v3 = st.number_input("Precio Vida 3", value=float(llanta.get('precio_vida3', 0)), key=f"edit_precio_v3_llanta_{id_editar}")
 
                 precio_v4 = st.number_input("Precio Vida 4", value=float(llanta.get('precio_vida4', 0)), key=f"edit_precio_v4_llanta_{id_editar}")
-                
+
+                # Reencauches de cada vida (desde catalogo_reencauche)
+                cambios_reenc = {}
+                vida_ll = int(llanta.get('vida_actual', 1)) if pd.notna(llanta.get('vida_actual')) else 1
+                if vida_ll >= 2:
+                    st.write("**Reencauches**")
+                    try:
+                        df_cat_reenc = cargar_catalogo_reencauche()
+                    except Exception as error:
+                        st.error(f"No se pudo leer el catálogo de reencauches en Supabase: {error}")
+                        df_cat_reenc = pd.DataFrame()
+                    for n in range(1, min(vida_ll, 4)):
+                        texto_actual = llanta.get(f'reencauche{n}', '')
+                        texto_actual = texto_actual if pd.notna(texto_actual) and texto_actual else 'sin dato'
+                        if st.checkbox(f"Cambiar reencauche de la vida {n + 1} (actual: {texto_actual})",
+                                       key=f"edit_cambiar_reenc{n}_{id_editar}"):
+                            sel = selector_reencauche(df_cat_reenc, f"edit_reenc{n}_{id_editar}",
+                                                      id_actual=llanta.get(f'id_reencauche{n}'),
+                                                      columnas=st.columns(4))
+                            if sel is not None:
+                                cambios_reenc[f'reencauche{n}'] = texto_reencauche(sel)
+                                cambios_reenc[f'id_reencauche{n}'] = valor_nativo(sel['id'])
+
                 st.info("💡 Los costos/km se recalculan automáticamente al guardar cambios")
                 
                 if st.button("💾 Guardar Cambios", key="guardar_llanta"):
@@ -1367,6 +1389,7 @@ def eliminar_corregir_datos():
                         'precio_vida2': precio_v2,
                         'precio_vida3': precio_v3,
                         'precio_vida4': precio_v4,
+                        **cambios_reenc,
                     })
                     except Exception as e:
                         st.error(f"❌ No se pudo actualizar la llanta: {e}")
@@ -1444,9 +1467,15 @@ def eliminar_corregir_datos():
                 edit_regrabacion = st.checkbox("Regrabación", value=(servicio.get('regrabacion', 'No') == 'Sí'), key=f"edit_regrabacion_{id_servicio_editar}")
                 edit_torqueo = st.checkbox("Torqueo", value=(servicio.get('torqueo', 'No') == 'Sí'), key=f"edit_torqueo_{id_servicio_editar}")
 
-            # Comentario FVU (campo adicional)
+            # Código FVU (desde clasificacion_fvu)
             comentario_actual = servicio.get('comentario_fvu', '') if pd.notna(servicio.get('comentario_fvu')) else ''
-            nuevo_comentario = st.text_area("Comentario FVU", value=comentario_actual, key=f"edit_comentario_fvu_{id_servicio_editar}")
+            try:
+                df_fvu = cargar_clasificacion_fvu()
+            except Exception as error:
+                st.error(f"No se pudo leer la clasificación FVU en Supabase: {error}")
+                df_fvu = pd.DataFrame()
+            nuevo_comentario = selector_fvu(df_fvu, f"edit_comentario_fvu_{id_servicio_editar}",
+                                            codigo_actual=comentario_actual, permitir_vacio=True)
 
             col_btn1, col_btn2 = st.columns(2)
 
@@ -1598,21 +1627,43 @@ def eliminar_corregir_datos():
                     disp_mov = movimiento.get('nueva_disponibilidad', '') if pd.notna(movimiento.get('nueva_disponibilidad')) else ''
                     nueva_disp = st.text_input("Nueva Disponibilidad", value=disp_mov, key=f"edit_disp_mov_{id_mov_editar}")
 
-                # Datos de reencauche (si aplica)
-                st.write("**Datos de Reencauche (si aplica):**")
-                col4, col5, col6 = st.columns(3)
+                # Datos de reencauche (solo aprobaciones), desde catalogo_reencauche
+                marca_reenc = movimiento.get('marca_reencauche', '') if pd.notna(movimiento.get('marca_reencauche')) else ''
+                ref_reenc = movimiento.get('ref_reencauche', '') if pd.notna(movimiento.get('ref_reencauche')) else ''
+                precio_reenc = float(movimiento.get('precio_reencauche', 0)) if pd.notna(movimiento.get('precio_reencauche')) else 0.0
+                nueva_marca_reenc, nueva_ref_reenc, nuevo_precio_reenc = marca_reenc, ref_reenc, precio_reenc
+                if nuevo_tipo == 'aprobacion_reencauche':
+                    st.write("**Datos de Reencauche:**")
+                    try:
+                        df_cat_reenc = cargar_catalogo_reencauche()
+                    except Exception as error:
+                        st.error(f"No se pudo leer el catálogo de reencauches en Supabase: {error}")
+                        df_cat_reenc = pd.DataFrame()
+                    # Preseleccionar la opción del catálogo con la misma marca y referencia
+                    id_actual = None
+                    if not df_cat_reenc.empty and marca_reenc:
+                        igual = df_cat_reenc[(df_cat_reenc['marca'].str.casefold() == str(marca_reenc).strip().casefold()) &
+                                             (df_cat_reenc['referencia'].str.casefold() == str(ref_reenc).strip().casefold())]
+                        id_actual = igual.iloc[0]['id'] if not igual.empty else None
+                    st.caption(f"Actual: {marca_reenc or 'sin marca'} - {ref_reenc or 'sin referencia'}")
+                    sel = selector_reencauche(df_cat_reenc, f"edit_reenc_mov_{id_mov_editar}", id_actual=id_actual,
+                                              columnas=st.columns(4))
+                    if sel is not None:
+                        nueva_marca_reenc, nueva_ref_reenc = sel['marca'], sel['referencia']
+                    nuevo_precio_reenc = st.number_input("Precio Reencauche", min_value=0.0, value=precio_reenc,
+                                                         key=f"edit_precio_reenc_{id_mov_editar}")
 
-                with col4:
-                    marca_reenc = movimiento.get('marca_reencauche', '') if pd.notna(movimiento.get('marca_reencauche')) else ''
-                    nueva_marca_reenc = st.text_input("Marca Reencauche", value=marca_reenc, key=f"edit_marca_reenc_{id_mov_editar}")
-
-                with col5:
-                    ref_reenc = movimiento.get('ref_reencauche', '') if pd.notna(movimiento.get('ref_reencauche')) else ''
-                    nueva_ref_reenc = st.text_input("Ref. Reencauche", value=ref_reenc, key=f"edit_ref_reenc_{id_mov_editar}")
-
-                with col6:
-                    precio_reenc = float(movimiento.get('precio_reencauche', 0)) if pd.notna(movimiento.get('precio_reencauche')) else 0.0
-                    nuevo_precio_reenc = st.number_input("Precio Reencauche", min_value=0.0, value=precio_reenc, key=f"edit_precio_reenc_{id_mov_editar}")
+                # Código FVU (solo desmontajes a FVU), desde clasificacion_fvu
+                fvu_actual = movimiento.get('comentario_fvu', '') if pd.notna(movimiento.get('comentario_fvu', '')) else ''
+                nuevo_fvu = fvu_actual
+                if nuevo_tipo == 'desmontaje' and str(nueva_disp).strip().upper() == 'FVU':
+                    try:
+                        df_fvu = cargar_clasificacion_fvu()
+                    except Exception as error:
+                        st.error(f"No se pudo leer la clasificación FVU en Supabase: {error}")
+                        df_fvu = pd.DataFrame()
+                    nuevo_fvu = selector_fvu(df_fvu, f"edit_fvu_mov_{id_mov_editar}", codigo_actual=fvu_actual,
+                                             permitir_vacio=True)
 
                 # Observaciones
                 obs_mov = movimiento.get('observaciones', '') if pd.notna(movimiento.get('observaciones')) else ''
@@ -1637,6 +1688,7 @@ def eliminar_corregir_datos():
                             'ref_reencauche': nueva_ref_reenc,
                             'precio_reencauche': nuevo_precio_reenc,
                             'observaciones': nuevas_obs,
+                            **({'comentario_fvu': nuevo_fvu} if nuevo_fvu != fvu_actual else {}),
                         })
                         except Exception as e:
                             st.error(f"❌ No se pudo actualizar el movimiento: {e}")
@@ -1778,16 +1830,17 @@ def ver_llantas_disponibles():
             if not llantas_reencauche.empty:
                 st.info(f"📋 **{len(llantas_reencauche)} llantas** pendientes de aprobación de planta de reencauche")
 
-                # Formulario de datos del reencauche
+                # Formulario de datos del reencauche (desde catalogo_reencauche)
                 st.write("### Datos del Reencauche")
-                col_form1, col_form2, col_form3 = st.columns(3)
-
-                with col_form1:
-                    marca_reencauche = st.text_input("🏭 Marca Reencauche", placeholder="Ej: Vipal, Bandag")
-                with col_form2:
-                    referencia_reencauche = st.text_input("📋 Referencia", placeholder="Ej: VT120, BDR-AS")
-                with col_form3:
-                    precio_reencauche = st.number_input("💰 Precio Reencauche", min_value=0.0, value=0.0, step=10000.0)
+                try:
+                    df_cat_reenc = cargar_catalogo_reencauche()
+                except Exception as error:
+                    st.error(f"No se pudo leer el catálogo de reencauches en Supabase: {error}")
+                    df_cat_reenc = pd.DataFrame()
+                reenc_sel = selector_reencauche(df_cat_reenc, "aprob_reenc", columnas=st.columns(4))
+                marca_reencauche = reenc_sel["marca"] if reenc_sel is not None else ''
+                referencia_reencauche = reenc_sel["referencia"] if reenc_sel is not None else ''
+                precio_reencauche = st.number_input("💰 Precio Reencauche", min_value=0.0, value=0.0, step=10000.0)
 
                 st.divider()
                 st.write("### Seleccionar Llantas a Aprobar")
@@ -1833,18 +1886,15 @@ def ver_llantas_disponibles():
                         st.write(f"Se aprobarán **{len(llantas_seleccionadas)}** llantas")
 
                 if aprobar_btn:
-                    if not marca_reencauche:
-                        st.error("⚠️ Debes ingresar la marca del reencauche")
-                    elif not referencia_reencauche:
-                        st.error("⚠️ Debes ingresar la referencia del reencauche")
+                    if reenc_sel is None:
+                        st.error("⚠️ Debes elegir el reencauche del catálogo")
                     elif precio_reencauche <= 0:
                         st.error("⚠️ Debes ingresar el precio del reencauche")
                     elif len(llantas_seleccionadas) == 0:
                         st.error("⚠️ Debes seleccionar al menos una llanta")
                     else:
-                        # Solo las llantas seleccionadas (filtrado en el servidor)
-                        df_todos = leer_filtrado(SHEET_LLANTAS, in_=('id_llanta', llantas_seleccionadas))
                         aprobadas = 0
+                        texto_reenc = texto_reencauche(reenc_sel)
 
                         for id_llanta in llantas_seleccionadas:
                             llanta_row = llantas_reencauche[llantas_reencauche['id_llanta'] == id_llanta].iloc[0]
@@ -1853,26 +1903,23 @@ def ver_llantas_disponibles():
                             vida_actual = int(llanta_row[vida_col]) if pd.notna(llanta_row.get(vida_col)) else 1
                             vida_nueva = vida_actual + 1
 
-                            # Guardar marca y referencia del reencauche
-                            marca_ref_reencauche = f"{marca_reencauche} - {referencia_reencauche}"
-                            if vida_nueva == 2:
-                                df_todos.loc[df_todos['id_llanta'] == id_llanta, 'reencauche1'] = marca_ref_reencauche
-                                df_todos.loc[df_todos['id_llanta'] == id_llanta, 'precio_vida2'] = precio_reencauche
-                            elif vida_nueva == 3:
-                                df_todos.loc[df_todos['id_llanta'] == id_llanta, 'reencauche2'] = marca_ref_reencauche
-                                df_todos.loc[df_todos['id_llanta'] == id_llanta, 'precio_vida3'] = precio_reencauche
-                            elif vida_nueva == 4:
-                                df_todos.loc[df_todos['id_llanta'] == id_llanta, 'reencauche3'] = marca_ref_reencauche
-                                df_todos.loc[df_todos['id_llanta'] == id_llanta, 'precio_vida4'] = precio_reencauche
+                            cambios = {
+                                'vida_actual': vida_nueva,
+                                'estado_reencauche': 'aprobado',
+                                'disponibilidad': 'recambio',
+                                'fecha_modificacion': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                            }
+                            # Reencauche de la vida nueva: id del catálogo + texto
+                            # "marca, referencia, dimensión, rin" (vida 2 → reencauche1, ...)
+                            if 2 <= vida_nueva <= 4:
+                                n = vida_nueva - 1
+                                cambios[f'reencauche{n}'] = texto_reenc
+                                cambios[f'id_reencauche{n}'] = valor_nativo(reenc_sel['id'])
+                                cambios[f'precio_vida{vida_nueva}'] = precio_reencauche
 
-                            df_todos.loc[df_todos['id_llanta'] == id_llanta, 'vida_actual'] = vida_nueva
-                            df_todos.loc[df_todos['id_llanta'] == id_llanta, 'estado_reencauche'] = 'aprobado'
-                            df_todos.loc[df_todos['id_llanta'] == id_llanta, 'disponibilidad'] = 'recambio'
-                            df_todos.loc[df_todos['id_llanta'] == id_llanta, 'fecha_modificacion'] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-
-                            # Guardar SOLO esta llanta (antes se reescribía la tabla completa)
+                            # Guardar SOLO esta llanta
                             try:
-                                guardar_filas(SHEET_LLANTAS, df_todos[df_todos['id_llanta'] == id_llanta])
+                                actualizar_fila(SHEET_LLANTAS, id_llanta, cambios)
                             except Exception as e:
                                 st.error(f"❌ No se pudo aprobar la llanta {id_llanta}: {e}")
                                 st.stop()
@@ -1889,7 +1936,7 @@ def ver_llantas_disponibles():
                             )
                             aprobadas += 1
 
-                        avisar_y_recargar('aprob_reencauche', f"✅ {aprobadas} llantas aprobadas - Marca: {marca_reencauche}, Ref: {referencia_reencauche}, Precio: ${precio_reencauche:,.0f}")
+                        avisar_y_recargar('aprob_reencauche', f"✅ {aprobadas} llantas aprobadas - Reencauche: {texto_reencauche(reenc_sel)}, Precio: ${precio_reencauche:,.0f}")
             else:
                 st.info("✨ No hay llantas pendientes de aprobación de reencauche")
     
@@ -2393,6 +2440,146 @@ def cargar_catalogo_llantas():
     )
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def cargar_catalogo_reencauche():
+    """Catálogo de reencauches (id, marca, referencia, dimension, rin) desde Supabase."""
+    respuesta = (
+        get_supabase_client()
+        .table("catalogo_reencauche")
+        .select("id,marca,referencia,dimension,rin")
+        .execute()
+    )
+    columnas = ["id", "marca", "referencia", "dimension", "rin"]
+    catalogo = pd.DataFrame(respuesta.data, columns=columnas)
+    if catalogo.empty:
+        return catalogo
+    for columna in columnas[1:]:
+        catalogo[columna] = catalogo[columna].apply(_texto_catalogo)
+    return (catalogo.loc[catalogo["marca"].ne("")]
+            .sort_values(columnas[1:], key=lambda serie: serie.str.casefold())
+            .reset_index(drop=True))
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def cargar_clasificacion_fvu():
+    """Clasificación de daños FVU (codigo, descripcion, categoria) desde Supabase."""
+    respuesta = (
+        get_supabase_client()
+        .table("clasificacion_fvu")
+        .select("codigo,descripcion,categoria")
+        .execute()
+    )
+    columnas = ["codigo", "descripcion", "categoria"]
+    catalogo = pd.DataFrame(respuesta.data, columns=columnas)
+    if catalogo.empty:
+        return catalogo
+    for columna in columnas:
+        catalogo[columna] = catalogo[columna].apply(_texto_catalogo)
+    return (catalogo.loc[catalogo["codigo"].ne("")]
+            .sort_values(["categoria", "codigo"], key=lambda serie: serie.str.casefold())
+            .reset_index(drop=True))
+
+
+def _texto_catalogo(valor):
+    """Texto limpio de un valor del catálogo (22.0 → '22', None → '')."""
+    if valor is None or (isinstance(valor, float) and pd.isna(valor)):
+        return ""
+    if isinstance(valor, float) and valor.is_integer():
+        return str(int(valor))
+    return str(valor).strip()
+
+
+def texto_reencauche(fila):
+    """'marca, referencia, dimensión, rin' de una fila del catálogo de reencauches."""
+    return ", ".join(fila[c] for c in ("marca", "referencia", "dimension", "rin") if fila[c])
+
+
+def valor_nativo(v):
+    """Convierte un valor de numpy/pandas a tipo de Python (para guardarlo en JSON)."""
+    return v.item() if hasattr(v, "item") else v
+
+
+def _opciones_ci(serie):
+    valores = {}
+    for valor in serie:
+        if valor:
+            valores.setdefault(valor.casefold(), valor)
+    return sorted(valores.values(), key=str.casefold)
+
+
+def selector_reencauche(df_cat, key, id_actual=None, columnas=None):
+    """
+    Listas encadenadas marca → referencia → dimensión → rin del catálogo de
+    reencauches. Devuelve la fila elegida (id, marca, ...) o None.
+    id_actual: preselecciona esa opción (para editar).
+    columnas: hasta 4 contenedores (p. ej. st.columns(4)) donde dibujar las listas.
+    """
+    if df_cat is None or df_cat.empty:
+        st.warning("No hay reencauches en catalogo_reencauche.")
+        return None
+    actual = None
+    if id_actual is not None and str(id_actual).strip() not in ("", "nan", "None"):
+        coincide = df_cat[df_cat["id"].astype(str) == str(id_actual).strip()]
+        actual = coincide.iloc[0] if not coincide.empty else None
+    cont = list(columnas) if columnas else [st.container() for _ in range(4)]
+
+    def _lista(contenedor, etiqueta, opciones, sufijo, valor):
+        idx = opciones.index(valor) if valor in opciones else 0
+        with contenedor:
+            return st.selectbox(etiqueta, options=opciones, index=idx, key=f"{key}_{sufijo}")
+
+    df = df_cat
+    marca = _lista(cont[0], "🏭 Marca reencauche", _opciones_ci(df["marca"]), "marca",
+                   actual["marca"] if actual is not None else None)
+    df = df[df["marca"].str.casefold() == marca.casefold()]
+    referencia = _lista(cont[1], "📋 Referencia", _opciones_ci(df["referencia"]), "ref",
+                        actual["referencia"] if actual is not None else None)
+    df = df[df["referencia"].str.casefold() == referencia.casefold()]
+    dimensiones = _opciones_ci(df["dimension"]) or [""]
+    dimension = _lista(cont[2], "📏 Dimensión", dimensiones, "dim",
+                       actual["dimension"] if actual is not None else None)
+    df = df[df["dimension"].str.casefold() == dimension.casefold()]
+    rines = _opciones_ci(df["rin"]) or [""]
+    rin = _lista(cont[3], "⭕ Rin", rines, "rin", actual["rin"] if actual is not None else None)
+    df = df[df["rin"].str.casefold() == rin.casefold()]
+    return df.iloc[0] if not df.empty else None
+
+
+def selector_fvu(df_fvu, key, codigo_actual=None, permitir_vacio=False):
+    """
+    Lista de la clasificación FVU ('código – descripción', agrupada por
+    categoría) y debajo la información completa de la opción elegida.
+    Devuelve el código elegido ('' si se permite vacío y no se eligió).
+    """
+    if df_fvu is None or df_fvu.empty:
+        st.warning("No hay datos en clasificacion_fvu.")
+        return ""
+    info = {r["codigo"]: r for _, r in df_fvu.iterrows()}
+    opciones = ([""] if permitir_vacio else []) + list(info)
+    codigo_actual = str(codigo_actual).strip() if codigo_actual is not None else ""
+    if codigo_actual and codigo_actual not in info:
+        opciones.append(codigo_actual)  # valor antiguo que no está en el catálogo
+    idx = opciones.index(codigo_actual) if codigo_actual in opciones else 0
+
+    def _texto(c):
+        if c == "":
+            return "— Sin clasificación FVU —"
+        if c not in info:
+            return f"{c} (no está en el catálogo)"
+        r = info[c]
+        desc = r["descripcion"] if len(r["descripcion"]) <= 70 else r["descripcion"][:67] + "..."
+        return f"[{r['categoria']}] {c} – {desc}"
+
+    codigo = st.selectbox("🔎 Clasificación del FVU", options=opciones, index=idx,
+                          format_func=_texto, key=key)
+    if codigo in info:
+        r = info[codigo]
+        st.info(f"**Código:** {codigo}  \n**Categoría:** {r['categoria']}  \n**Descripción:** {r['descripcion']}")
+    elif codigo:
+        st.warning(f"El código **{codigo}** no está en la clasificación FVU.")
+    return codigo
+
+
 def crear_llantas():
     """Función para crear llantas y asociarlas a clientes"""
     
@@ -2495,6 +2682,32 @@ def crear_llantas():
             id_llanta_usuario = st.text_input("ID Llanta (opcional)", placeholder="Ej: L01, 123, etc.", key="llanta_id_usuario")
             st.caption("💡 El sistema generará un ID único: [Cliente][Frente][Consecutivo]_[Tu ID]")
 
+        # Llantas que llegan ya reencauchadas (para nosotros arrancan en vida 2)
+        es_reencauche = st.checkbox("♻️ ¿La llanta es un reencauche?", key="llanta_es_reencauche",
+                                    help="Para llantas que llegan reencauchadas: se crea en vida 2 con los datos del catálogo de reencauches.")
+        reenc_nueva = None
+        marca_casco = ''
+        precio_vida2_nueva = 0.0
+        if es_reencauche:
+            st.caption("La llanta se crea en **vida 2**, en estado reencauche aprobado (disponible para montar). "
+                       "La marca, la referencia y la dimensión de arriba no se usan.")
+            try:
+                df_cat_reenc = cargar_catalogo_reencauche()
+            except Exception as error:
+                st.error(f"No se pudo leer el catálogo de reencauches en Supabase: {error}")
+                df_cat_reenc = pd.DataFrame()
+            reenc_nueva = selector_reencauche(df_cat_reenc, "llanta_reenc", columnas=st.columns(4))
+            col_r1, col_r2 = st.columns(2)
+            with col_r1:
+                SIN_MARCA = "— Sin identificar —"
+                marca_casco = st.selectbox("🛞 Marca del casco original (opcional)",
+                                           options=[SIN_MARCA] + marcas_catalogo, key="llanta_marca_casco")
+                marca_casco = '' if marca_casco == SIN_MARCA else marca_casco
+            with col_r2:
+                precio_vida2_nueva = st.number_input("💰 Precio del reencauche (vida 2)", min_value=0.0, value=0.0,
+                                                     step=10000.0, key="llanta_precio_reenc",
+                                                     help="Puede quedar en 0 si la flota entregó la llanta ya reencauchada.")
+
         if st.button("💾 Registrar Llanta", type="primary"):
             # Leer datos frescos SIN caché para verificar duplicados
             # Solo los IDs de llantas de este cliente (filtrado en el servidor)
@@ -2509,7 +2722,9 @@ def crear_llantas():
                 ]
                 repetida = None if mismas.empty else mismas.iloc[0]['id_llanta']
 
-            if not dimension or not referencia or not marca_llanta:
+            if es_reencauche and reenc_nueva is None:
+                st.error("Debes elegir el reencauche del catálogo")
+            elif not es_reencauche and (not dimension or not referencia or not marca_llanta):
                 st.error("Debes completar todos los campos")
             elif repetida:
                 st.error(f"⚠️ Ya existe una llanta de este cliente con el ID opcional **{id_usuario_limpio}**: **{repetida}**. No se creó la llanta.")
@@ -2548,6 +2763,20 @@ def crear_llantas():
                     'fecha_creacion': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                     'fecha_modificacion': datetime.now().strftime("%Y-%m-%d %H:%M:%S")
                 }]
+                if es_reencauche:
+                    # Llega reencauchada: vida 2, reencauche aprobado y disponible.
+                    # El casco original se identifica solo por su marca (opcional).
+                    nueva_llanta[0].update({
+                        'marca_llanta': marca_casco or 'SIN IDENTIFICAR',
+                        'referencia': 'SIN IDENTIFICAR',
+                        'dimension': reenc_nueva['dimension'],
+                        'vida_actual': 2,
+                        'disponibilidad': 'reencauche',
+                        'estado_reencauche': 'aprobado',
+                        'reencauche1': texto_reencauche(reenc_nueva),
+                        'id_reencauche1': valor_nativo(reenc_nueva['id']),
+                        'precio_vida2': precio_vida2_nueva,
+                    })
 
                 # INSERT de una sola fila (antes se reescribía la tabla completa)
                 try:
@@ -2555,8 +2784,9 @@ def crear_llantas():
                 except Exception as e:
                     st.error(f"❌ No se pudo crear la llanta: {e}")
                     st.stop()
-                avisar_y_recargar('llanta', f"✅ Llanta creada con éxito - ID: **{id_llanta}**",
-                                  limpiar=['llanta_id_usuario'])
+                avisar_y_recargar('llanta', f"✅ Llanta creada con éxito - ID: **{id_llanta}**"
+                                  + (f" (reencauche, vida 2: {texto_reencauche(reenc_nueva)})" if es_reencauche else ""),
+                                  limpiar=['llanta_id_usuario', 'llanta_es_reencauche', 'llanta_precio_reenc'])
     
     if tab2:
         df_llantas = leer_hoja(SHEET_LLANTAS)
@@ -3191,10 +3421,17 @@ def desmontaje_llantas(embedded=False):
     with col3:
         kilometraje = st.number_input("Kilometraje actual del vehículo", min_value=0, value=0, key="desm_km")
 
-    razon_fvu = None
+    # FVU: se elige del catálogo clasificacion_fvu (se guarda el código)
+    codigo_fvu = ''
     if nueva_disponibilidad == 'FVU':
-        with col4:
-            razon_fvu = st.text_input("Razón de FVU (Fin de vida útil)", key="desm_razon_fvu")
+        try:
+            df_fvu = cargar_clasificacion_fvu()
+        except Exception as error:
+            st.error(f"No se pudo leer la clasificación FVU en Supabase: {error}")
+            df_fvu = pd.DataFrame()
+        codigo_fvu = selector_fvu(df_fvu, "desm_codigo_fvu")
+    observaciones_desm = st.text_input("📝 Observaciones (opcional)", key="desm_observaciones",
+                                       placeholder="Comentario adicional, p. ej. detalle del daño")
 
     # Obtener operarios del cliente
     nit_cliente_llanta = llanta_sel['nit_cliente']
@@ -3208,8 +3445,8 @@ def desmontaje_llantas(embedded=False):
     if st.button("🔽 Desmontar Llanta", type="primary", key="desm_btn_desmontar"):
         if kilometraje <= 0:
             st.error("Debes ingresar el kilometraje actual del vehículo")
-        elif nueva_disponibilidad == 'FVU' and not razon_fvu:
-            st.error("Debes especificar la razón del desecho")
+        elif nueva_disponibilidad == 'FVU' and not codigo_fvu:
+            st.error("Debes elegir la clasificación del FVU")
         else:
             # Todo en la base de datos y en una sola transacción: valida que la
             # llanta siga montada, suma los km recorridos, actualiza la llanta y
@@ -3219,7 +3456,8 @@ def desmontaje_llantas(embedded=False):
                     'p_id_llanta': str(id_llanta),
                     'p_nueva_disponibilidad': nueva_disponibilidad,
                     'p_kilometraje': kilometraje,
-                    'p_razon_fvu': razon_fvu or '',
+                    'p_codigo_fvu': codigo_fvu or '',
+                    'p_observaciones': observaciones_desm or '',
                     'p_orden_trabajo': orden_trabajo or '',
                     'p_planilla': planilla or '',
                     'p_operario': operario or '',
@@ -3235,14 +3473,14 @@ def desmontaje_llantas(embedded=False):
             nuevo_total_km = float(res.get('kilometros_totales') or 0)
             mensaje = {
                 'reencauche': f"✅ Llanta ID {id_llanta} desmontada. Estado: REENCAUCHE - Condicionada en planta",
-                'FVU': f"✅ Llanta ID {id_llanta} desmontada. Estado: FVU (Fin de vida útil)",
+                'FVU': f"✅ Llanta ID {id_llanta} desmontada. Estado: FVU (Fin de vida útil) - Código: {codigo_fvu}",
             }.get(nueva_disponibilidad, f"✅ Llanta ID {id_llanta} desmontada. Estado: RECAMBIO (Disponible)")
 
             avisar_y_recargar(
                 'desmontaje',
                 f"{mensaje}  \n📊 Km recorridos este período: **{km_recorridos:,.0f}** | Total acumulado: **{nuevo_total_km:,.0f}** km"
                 f"  \n📋 Servicio de desmontaje registrado: {id_servicio}",
-                limpiar=['desm_id_llanta', 'desm_nueva_disp', 'desm_km', 'desm_razon_fvu'])
+                limpiar=['desm_id_llanta', 'desm_nueva_disp', 'desm_km', 'desm_codigo_fvu', 'desm_observaciones'])
 
 # ============= FUNCIÓN: REGISTRAR ALINEACIÓN =============
 def registrar_alineacion(embedded=False):
