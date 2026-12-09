@@ -360,10 +360,15 @@ def llamar_funcion(nombre: str, parametros: dict):
     try:
         return sb.rpc(nombre, parametros).execute().data
     except Exception as e:
-        mensaje = getattr(e, "message", None)
-        if not mensaje and e.args and isinstance(e.args[0], dict):
-            mensaje = e.args[0].get("message")
-        raise ErrorOperacion(mensaje or str(e)) from e
+        raise ErrorOperacion(mensaje_error(e)) from e
+
+
+def mensaje_error(e: Exception) -> str:
+    """Mensaje legible de un error de Supabase (p. ej. la regla de km del vehículo)."""
+    mensaje = getattr(e, "message", None)
+    if not mensaje and e.args and isinstance(e.args[0], dict):
+        mensaje = e.args[0].get("message")
+    return mensaje or str(e)
 
 
 # ─────────────────────────────────────────────────────────────
@@ -753,8 +758,9 @@ def _prepare_for_write(df: pd.DataFrame, nombre_hoja: str) -> pd.DataFrame:
     return df
 
 
-# Columnas generadas por la base de datos (p. ej. fecha_dt, Fase 2): nunca se envían al escribir
-_COLUMNAS_CALCULADAS = {"fecha_dt"}
+# Columnas que calcula la base de datos (fecha_dt, Fase 2): nunca se envían al escribir
+# km_llanta (Fase 3): lo calcula la base de datos después de cada cambio en servicios
+_COLUMNAS_CALCULADAS = {"fecha_dt", "km_llanta"}
 
 # Cache de columnas por tabla
 _table_columns_cache: dict = {}
