@@ -8,7 +8,7 @@ from db import (leer_hoja, leer_hoja_fresco, escribir_hoja, get_supabase_client,
                 leer_filtrado, leer_registro, insertar_filas, actualizar_fila,
                 guardar_filas, eliminar_fila, max_consecutivo,
                 consecutivo_y_ancho, formatear_consecutivo, siguiente_id,
-                llamar_funcion, ErrorOperacion)
+                llamar_funcion, ErrorOperacion, mensaje_error)
 
 # Nombres de las tablas (compatibilidad con código existente)
 SHEET_CLIENTES = "clientes"
@@ -327,6 +327,47 @@ def crear_movimiento(id_llanta, tipo, vida, placa_vehiculo='', posicion='', kilo
         st.error(f"Error creando movimiento: {str(e)}")
         return False
 
+# ============= REGLA DE KILOMETRAJE DEL VEHÍCULO (Fase 3) =============
+# La base de datos no deja registrar en un vehículo un km menor que su último
+# km registrado (sql/fase3_4_regla_km.sql). Estas funciones lo muestran en los
+# formularios y avisan antes de guardar.
+def km_actual_vehiculo(placa):
+    """Último km registrado del vehículo y su fecha: (km, fecha) o (0, None)."""
+    if not placa or str(placa).strip().lower() in ('', 'nan', 'none'):
+        return 0.0, None
+    try:
+        df = leer_filtrado(SHEET_VEHICULOS, 'placa_vehiculo,kilometraje_actual,fecha_km_actual',
+                           eq={'placa_vehiculo': str(placa)})
+    except Exception:
+        return 0.0, None
+    if df.empty:
+        return 0.0, None
+    km = pd.to_numeric(df.iloc[0].get('kilometraje_actual'), errors='coerce')
+    fecha = pd.to_datetime(df.iloc[0].get('fecha_km_actual'), errors='coerce')
+    return (float(km) if pd.notna(km) else 0.0), (fecha.date() if pd.notna(fecha) else None)
+
+def texto_km_actual(km, fecha):
+    """Texto para los recuadros de información del vehículo."""
+    if not km:
+        return "📏 Km actual: **sin registros**"
+    return f"📏 Km actual: **{km:,.0f}**" + (f" ({fecha:%d/%m/%Y})" if fecha else "")
+
+def error_km_vehiculo(placa, km_nuevo, fecha_registro, km_actual, fecha_actual):
+    """
+    Mensaje si el km ingresado es menor que el último km del vehículo; None si
+    está bien. Un registro con fecha anterior al último km lo valida la base de
+    datos contra el km que el vehículo tenía en esa fecha.
+    """
+    if not km_nuevo or not km_actual:
+        return None
+    if fecha_actual and fecha_registro and fecha_registro < fecha_actual:
+        return None
+    if km_nuevo < km_actual:
+        cuando = f" (registro del {fecha_actual:%d/%m/%Y})" if fecha_actual else ""
+        return (f"El vehículo {placa} va en {km_actual:,.0f} km{cuando}. "
+                f"El kilometraje no puede ser menor: ingresaste {km_nuevo:,.0f} km.")
+    return None
+
 # ============= FUNCIONES DE INICIALIZACIÓN =============
 def inicializar_datos():
     """Inicializa los datos en Google Sheets si las hojas están vacías"""
@@ -354,7 +395,7 @@ def calcular_costo_km_vida(id_llanta, vida, guardar=False):
         llanta = leer_filtrado(SHEET_LLANTAS, eq={'id_llanta': id_llanta})
         if llanta.empty:
             return None
-        df_servicios = leer_filtrado(SHEET_SERVICIOS, 'id_llanta,vida,kilometraje',
+        df_servicios = leer_filtrado(SHEET_SERVICIOS, 'id_llanta,vida,km_llanta',
                                      eq={'id_llanta': id_llanta, 'vida': vida})
 
         # Obtener el precio de la vida correspondiente
@@ -373,9 +414,10 @@ def calcular_costo_km_vida(id_llanta, vida, guardar=False):
         if servicios_vida.empty or len(servicios_vida) < 2:
             return None
         
-        # Calcular kilómetros recorridos en esa vida
-        km_inicial = servicios_vida['kilometraje'].min()
-        km_final = servicios_vida['kilometraje'].max()
+        # Kilómetros recorridos en esa vida (contador de la llanta, Fase 3)
+        km_vida = pd.to_numeric(servicios_vida['km_llanta'], errors='coerce')
+        km_inicial = km_vida.min()
+        km_final = km_vida.max()
         km_recorridos = km_final - km_inicial
         
         if km_recorridos <= 0:
@@ -404,7 +446,7 @@ def calcular_costo_km_acumulado(id_llanta):
         llanta = leer_filtrado(SHEET_LLANTAS, eq={'id_llanta': id_llanta})
         if llanta.empty:
             return None
-        df_servicios = leer_filtrado(SHEET_SERVICIOS, 'id_llanta,vida,kilometraje',
+        df_servicios = leer_filtrado(SHEET_SERVICIOS, 'id_llanta,vida,km_llanta',
                                      eq={'id_llanta': id_llanta})
 
         # Sumar todos los precios de vidas que se han usado
@@ -423,9 +465,10 @@ def calcular_costo_km_acumulado(id_llanta):
         if servicios_llanta.empty or len(servicios_llanta) < 2:
             return None
         
-        # Calcular kilómetros totales recorridos
-        km_inicial = servicios_llanta['kilometraje'].min()
-        km_final = servicios_llanta['kilometraje'].max()
+        # Kilómetros totales recorridos (contador de la llanta, Fase 3)
+        km_llanta = pd.to_numeric(servicios_llanta['km_llanta'], errors='coerce')
+        km_inicial = km_llanta.min()
+        km_final = km_llanta.max()
         km_totales = km_final - km_inicial
         
         if km_totales <= 0 or precio_total <= 0:
@@ -440,28 +483,13 @@ def calcular_costo_km_acumulado(id_llanta):
 
 def actualizar_costos_km_llanta(id_llanta):
     """
-    Actualiza todos los costos/km de una llanta después de registrar un servicio
-    Recalcula costo_km_vida1, costo_km_vida2, costo_km_vida3, costo_km_vida4
+    Recalcula los costos/km de una llanta en la base de datos
+    (precio de cada vida / km recorridos en esa vida según km_llanta).
     """
     try:
-        # Solo la llanta y sus servicios (filtrado en el servidor)
-        df_llanta = leer_filtrado(SHEET_LLANTAS, eq={'id_llanta': id_llanta})
-        if df_llanta.empty:
-            return False
-        df_servicios = leer_filtrado(SHEET_SERVICIOS, 'id_llanta,vida,kilometraje',
-                                     eq={'id_llanta': id_llanta})
-
-        # Misma lógica de cálculo que en el lote
-        df_calc = recalcular_costos_km_lote(df_llanta, df_servicios, [id_llanta])
-        vida_val = pd.to_numeric(df_llanta.iloc[0].get('vida_actual', 1), errors='coerce')
-        vida_actual = int(vida_val) if pd.notna(vida_val) else 1
-        cambios = {f'costo_km_vida{v}': df_calc.iloc[0].get(f'costo_km_vida{v}')
-                   for v in range(1, min(vida_actual + 1, 4) + 1)}
-
-        actualizar_fila(SHEET_LLANTAS, id_llanta, cambios)
+        llamar_funcion('sill_recalcular_costos_km', {'p_ids': [str(id_llanta)]})
         return True
-
-    except Exception as e:
+    except ErrorOperacion as e:
         print(f"[COSTOS] Error recalculando costos/km de {id_llanta}: {e}")
         return False
 
@@ -472,10 +500,10 @@ def recalcular_costos_km_lote(df_llantas, df_servicios, ids_llantas):
     """
     df_llantas = df_llantas.copy()
     ids = set(str(i) for i in ids_llantas)
-    servicios = df_servicios.copy() if not df_servicios.empty else pd.DataFrame(columns=['id_llanta', 'vida', 'kilometraje'])
+    servicios = df_servicios.copy() if not df_servicios.empty else pd.DataFrame(columns=['id_llanta', 'vida', 'km_llanta'])
     servicios['id_llanta'] = servicios['id_llanta'].astype(str)
     servicios['vida'] = pd.to_numeric(servicios['vida'], errors='coerce')
-    servicios['kilometraje'] = pd.to_numeric(servicios['kilometraje'], errors='coerce')
+    servicios['km_llanta'] = pd.to_numeric(servicios['km_llanta'], errors='coerce')
 
     for idx, llanta in df_llantas[df_llantas['id_llanta'].astype(str).isin(ids)].iterrows():
         vida_val = pd.to_numeric(llanta.get('vida_actual', 1), errors='coerce')
@@ -486,7 +514,7 @@ def recalcular_costos_km_lote(df_llantas, df_servicios, ids_llantas):
             srv_vida = servicios[(servicios['id_llanta'] == str(llanta['id_llanta'])) & (servicios['vida'] == v)]
             costo = None
             if pd.notna(precio) and len(srv_vida) >= 2:
-                km_recorridos = srv_vida['kilometraje'].max() - srv_vida['kilometraje'].min()
+                km_recorridos = srv_vida['km_llanta'].max() - srv_vida['km_llanta'].min()
                 if km_recorridos > 0:
                     costo = round(float(precio) / km_recorridos, 2)
             df_llantas.loc[idx, costo_col] = costo
@@ -2105,7 +2133,7 @@ def ver_llantas_disponibles():
                         df_todos = leer_filtrado(SHEET_LLANTAS, in_=('id_llanta', ids_seleccionados))
                         df_todos[col_precio_sel] = precio_masivo
                         df_todos['fecha_modificacion'] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        srv_sel = leer_filtrado(SHEET_SERVICIOS, 'id_servicio,id_llanta,vida,kilometraje',
+                        srv_sel = leer_filtrado(SHEET_SERVICIOS, 'id_servicio,id_llanta,vida,km_llanta',
                                                 in_=('id_llanta', ids_seleccionados))
                         df_todos = recalcular_costos_km_lote(df_todos, srv_sel, ids_seleccionados)
                         try:
@@ -2163,7 +2191,7 @@ def ver_llantas_disponibles():
                             for col in cols_editables:
                                 df_todos.loc[mascara, col] = row[col]
                             df_todos.loc[mascara, 'fecha_modificacion'] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        srv_sel = leer_filtrado(SHEET_SERVICIOS, 'id_servicio,id_llanta,vida,kilometraje',
+                        srv_sel = leer_filtrado(SHEET_SERVICIOS, 'id_servicio,id_llanta,vida,km_llanta',
                                                 in_=('id_llanta', ids_cambiadas))
                         df_todos = recalcular_costos_km_lote(df_todos, srv_sel, ids_cambiadas)
                         try:
@@ -2886,20 +2914,22 @@ def montaje_llantas(embedded=False):
     posiciones_ocupadas = posiciones_ocupadas_vehiculo(placa_vehiculo)
 
     # Información del vehículo seleccionado (recuadro azul)
-    km_vehiculo = vehiculo_seleccionado.iloc[0].get('kilometraje_inicial', 0) if not vehiculo_seleccionado.empty else 0
-    km_vehiculo = float(km_vehiculo) if pd.notna(km_vehiculo) else 0
     marca_veh = vehiculo_seleccionado.iloc[0].get('marca', '') if not vehiculo_seleccionado.empty else ''
+    km_act, fecha_km_act = km_actual_vehiculo(placa_vehiculo)
     if posiciones_ocupadas:
         ocupadas_texto = " | ".join([f"**{pos}**: {id_ll}" for pos, id_ll in sorted(posiciones_ocupadas.items())])
-        st.info(f"🚛 Vehículo: **{placa_vehiculo}** ({marca_veh}) | 📏 Km inicial: **{km_vehiculo:,.0f}** | 📍 Posiciones ocupadas: {ocupadas_texto}")
+        st.info(f"🚛 Vehículo: **{placa_vehiculo}** ({marca_veh}) | {texto_km_actual(km_act, fecha_km_act)} | 📍 Posiciones ocupadas: {ocupadas_texto}")
     else:
-        st.info(f"🚛 Vehículo: **{placa_vehiculo}** ({marca_veh}) | 📏 Km inicial: **{km_vehiculo:,.0f}** | 📍 Sin llantas montadas")
+        st.info(f"🚛 Vehículo: **{placa_vehiculo}** ({marca_veh}) | {texto_km_actual(km_act, fecha_km_act)} | 📍 Sin llantas montadas")
 
     col3, col4 = st.columns(2)
     with col3:
         posicion = st.text_input("3️⃣ Posición (ej: DI, DD, TI1)", key="montaje_posicion")
     with col4:
         kilometraje = st.number_input("4️⃣ Kilometraje del Vehículo", min_value=0, value=0, key="montaje_km")
+    error_km = error_km_vehiculo(placa_vehiculo, kilometraje, datetime.now().date(), km_act, fecha_km_act)
+    if error_km:
+        st.error(f"⚠️ {error_km}")
 
     # Validar si la posición ingresada ya está ocupada
     # Normalizar igual que las posiciones almacenadas
@@ -2929,6 +2959,8 @@ def montaje_llantas(embedded=False):
             st.error(f"No se puede montar: la posición **{posicion_normalizada}** ya está ocupada por la llanta **{posiciones_ocupadas[posicion_normalizada]}**")
         elif kilometraje <= 0:
             st.error("Debes ingresar el kilometraje actual del vehículo")
+        elif error_km:
+            st.error(f"⚠️ {error_km}")
         else:
             # Todo en la base de datos y en una sola transacción: valida que la
             # llanta siga disponible y la posición libre, actualiza la llanta y
@@ -3042,11 +3074,18 @@ def registrar_servicios(embedded=False):
         info_ultimo = "  \nSin servicios previos registrados"
 
     pos_prefill = str(posicion_actual).strip() if pd.notna(posicion_actual) and str(posicion_actual).strip().lower() != 'nan' else ''
+    placa_srv = llanta_sel.get(placa_col, '')
+    placa_srv = str(placa_srv).strip() if pd.notna(placa_srv) and str(placa_srv).strip().lower() != 'nan' else ''
+    km_act, fecha_km_act = km_actual_vehiculo(placa_srv)
     st.info(
         f"**Llanta:** {id_llanta} | **Marca:** {marca_ll} | **Ref:** {ref_ll} | **Dimensión:** {dim_ll}  \n"
         f"**Posición actual:** {pos_prefill or 'Sin asignar'} | **Vida:** {vida_actual} | **Disponibilidad:** {disp_ll}"
-        f"{info_ultimo}"
+        + (f"  \n🚛 **Vehículo:** {placa_srv} | {texto_km_actual(km_act, fecha_km_act)}" if placa_srv else "")
+        + f"{info_ultimo}"
     )
+    error_km = error_km_vehiculo(placa_srv, kilometraje, fecha_servicio, km_act, fecha_km_act)
+    if error_km:
+        st.error(f"⚠️ {error_km}")
 
     # La posición no se edita aquí: los cambios de posición se hacen en "Rotación Completa"
     if not pos_prefill:
@@ -3087,6 +3126,12 @@ def registrar_servicios(embedded=False):
     if st.button("💾 Registrar Servicio", type="primary", key="srv_btn_registrar"):
         if not pos_prefill:
             st.error("⚠️ La llanta no tiene posición asignada. Asígnala en la pestaña Rotación Completa antes de registrar el servicio")
+            st.stop()
+        if placa_srv and kilometraje <= 0:
+            st.error("⚠️ La llanta está montada: ingresa el kilometraje actual del vehículo")
+            st.stop()
+        if error_km:
+            st.error(f"⚠️ {error_km}")
             st.stop()
 
         # Solo la llanta y su vehículo (filtrado en el servidor)
@@ -3157,7 +3202,7 @@ def registrar_servicios(embedded=False):
         try:
             insertar_filas(SHEET_SERVICIOS, [nuevo_servicio])
         except Exception as e:
-            st.error(f"❌ No se pudo registrar el servicio: {e}")
+            st.error(f"❌ No se pudo registrar el servicio: {mensaje_error(e)}")
             st.stop()
 
         # Actualizar regrabaciones si aplica (la posición no se modifica desde servicios)
@@ -3415,11 +3460,16 @@ def desmontaje_llantas(embedded=False):
     placa_actual = llanta_sel.get('placa_actual', llanta_sel.get('placa_vehiculo', ''))
     vida_actual = int(llanta_sel.get('vida_actual', llanta_sel.get('vida', 1))) if pd.notna(llanta_sel.get('vida_actual', llanta_sel.get('vida', 1))) else 1
 
-    st.info(f"📍 Posición actual: **{posicion_actual}** | 🚛 Placa: **{placa_actual}** | 🔄 Vida: **{vida_actual}**")
+    km_act, fecha_km_act = km_actual_vehiculo(placa_actual)
+    st.info(f"📍 Posición actual: **{posicion_actual}** | 🚛 Placa: **{placa_actual}** | 🔄 Vida: **{vida_actual}** | "
+            f"{texto_km_actual(km_act, fecha_km_act)}")
 
     col3, col4 = st.columns(2)
     with col3:
         kilometraje = st.number_input("Kilometraje actual del vehículo", min_value=0, value=0, key="desm_km")
+    error_km = error_km_vehiculo(placa_actual, kilometraje, datetime.now().date(), km_act, fecha_km_act)
+    if error_km:
+        st.error(f"⚠️ {error_km}")
 
     # FVU: se elige del catálogo clasificacion_fvu (se guarda el código)
     codigo_fvu = ''
@@ -3445,6 +3495,8 @@ def desmontaje_llantas(embedded=False):
     if st.button("🔽 Desmontar Llanta", type="primary", key="desm_btn_desmontar"):
         if kilometraje <= 0:
             st.error("Debes ingresar el kilometraje actual del vehículo")
+        elif error_km:
+            st.error(f"⚠️ {error_km}")
         elif nueva_disponibilidad == 'FVU' and not codigo_fvu:
             st.error("Debes elegir la clasificación del FVU")
         else:
@@ -3545,9 +3597,10 @@ def registrar_alineacion(embedded=False):
         vehiculo_info = df_vehiculos[df_vehiculos['placa_vehiculo'] == placa_vehiculo].iloc[0]
         marca_alin = vehiculo_info.get('marca', '')
         linea_alin = vehiculo_info.get('linea', '')
-        km_ini_alin = float(vehiculo_info.get('kilometraje_inicial', 0)) if pd.notna(vehiculo_info.get('kilometraje_inicial', 0)) else 0
         tipologia_alin = vehiculo_info.get('tipologia', '')
-        st.info(f"🚛 Vehículo: **{placa_vehiculo}** | {marca_alin} {linea_alin} | Tipología: **{tipologia_alin}** | 📏 Km inicial: **{km_ini_alin:,.0f}**")
+        km_act, fecha_km_act = km_actual_vehiculo(placa_vehiculo)
+        st.info(f"🚛 Vehículo: **{placa_vehiculo}** | {marca_alin} {linea_alin} | Tipología: **{tipologia_alin}** | "
+                f"{texto_km_actual(km_act, fecha_km_act)}")
 
         with col2:
             vehiculo_data = df_vehiculos[df_vehiculos['placa_vehiculo'] == placa_vehiculo].iloc[0]
@@ -3563,6 +3616,10 @@ def registrar_alineacion(embedded=False):
 
             observaciones = st.text_area("Observaciones", key="alineacion_obs")
 
+        error_km = error_km_vehiculo(placa_vehiculo, kilometraje, fecha_alineacion, km_act, fecha_km_act)
+        if error_km:
+            st.error(f"⚠️ {error_km}")
+
         # Obtener operarios del cliente
         nit_cliente_vehiculo = vehiculo_data['nit_cliente']
         operarios_disponibles = obtener_operarios_cliente(nit_cliente_vehiculo)
@@ -3573,6 +3630,12 @@ def registrar_alineacion(embedded=False):
             operario = st.text_input("👷 Operario", placeholder="No hay operarios asignados a este cliente", key="alineacion_operario_txt")
 
         if st.button("💾 Registrar Alineación", type="primary", key="btn_registrar_alineacion"):
+            if kilometraje <= 0:
+                st.error("⚠️ Ingresa el kilometraje del vehículo")
+                st.stop()
+            if error_km:
+                st.error(f"⚠️ {error_km}")
+                st.stop()
             nit_cliente = vehiculo_data['nit_cliente']
 
             # Generar ID de alineación con formato id_cliente
@@ -3596,7 +3659,7 @@ def registrar_alineacion(embedded=False):
             try:
                 insertar_filas(SHEET_ALINEACIONES, nueva_alineacion)
             except Exception as e:
-                st.error(f"❌ No se pudo registrar la alineación: {e}")
+                st.error(f"❌ No se pudo registrar la alineación: {mensaje_error(e)}")
                 st.stop()
 
             avisar_y_recargar('alineacion', f"✅ Alineación {nuevo_id} registrada para el vehículo {placa_vehiculo}",
@@ -3682,9 +3745,10 @@ def rotacion_completa():
     marca_rot = vehiculo_data.get('marca', '')
     linea_rot = vehiculo_data.get('linea', '')
     tipologia_rot = vehiculo_data.get('tipologia', '')
-    km_ini_rot = float(vehiculo_data.get('kilometraje_inicial', 0)) if pd.notna(vehiculo_data.get('kilometraje_inicial', 0)) else 0
 
-    st.info(f"🚛 Vehículo: **{placa_vehiculo}** | {marca_rot} {linea_rot} | Tipología: **{tipologia_rot}** | 📏 Km inicial: **{km_ini_rot:,.0f}**")
+    km_act, fecha_km_act = km_actual_vehiculo(placa_vehiculo)
+    st.info(f"🚛 Vehículo: **{placa_vehiculo}** | {marca_rot} {linea_rot} | Tipología: **{tipologia_rot}** | "
+            f"{texto_km_actual(km_act, fecha_km_act)}")
 
     # Llantas montadas en este vehículo (filtradas en el servidor, datos frescos)
     col_pos = 'posicion_actual'
@@ -3702,6 +3766,9 @@ def rotacion_completa():
 
     # Kilometraje
     kilometraje = st.number_input("📏 Kilometraje actual del vehículo", min_value=0, value=0, key="rot_km")
+    error_km = error_km_vehiculo(placa_vehiculo, kilometraje, datetime.now().date(), km_act, fecha_km_act)
+    if error_km:
+        st.error(f"⚠️ {error_km}")
 
     st.divider()
     st.subheader("📍 Asignar nuevas posiciones")
@@ -3779,6 +3846,8 @@ def rotacion_completa():
     if st.button("🔄 Ejecutar Rotación", type="primary", key="rot_btn_ejecutar", disabled=(not hay_cambio or hay_duplicados)):
         if kilometraje <= 0:
             st.error("Debes ingresar el kilometraje actual del vehículo")
+        elif error_km:
+            st.error(f"⚠️ {error_km}")
         else:
             cambios = [{'id_llanta': id_ll, 'posicion_nueva': nueva_pos}
                        for id_ll, nueva_pos in nuevas_posiciones.items()
@@ -3907,7 +3976,7 @@ def reportes():
                 
                 st.divider()
                 st.write("**Historial de Profundidades**")
-                columnas_reporte = [col for col in ['id_servicio', 'fecha', 'kilometraje', 'profundidad_1', 'profundidad_2', 'profundidad_3', 'pos_final', 'comentario_fvu'] if col in servicios_llanta.columns]
+                columnas_reporte = [col for col in ['id_servicio', 'fecha', 'kilometraje', 'km_llanta', 'profundidad_1', 'profundidad_2', 'profundidad_3', 'pos_final', 'comentario_fvu'] if col in servicios_llanta.columns]
                 st.dataframe(servicios_llanta[columnas_reporte], use_container_width=True, hide_index=True)
     
     if tab2:
