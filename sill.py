@@ -971,6 +971,25 @@ def verificar_permiso(nivel_requerido):
     return True
 
 # ============= FUNCIÓN: SUBIR DATOS CSV =============
+def filas_de_clientes_accesibles(tabla, df):
+    """
+    Máscara de las filas de un CSV que pertenecen a los clientes del usuario.
+    Vehículos y llantas: por nit_cliente. Servicios y movimientos: por la
+    llanta, que debe existir y ser de un cliente del usuario.
+    """
+    acceso = {str(c).strip() for c in obtener_clientes_accesibles()}
+    if tabla in ('vehiculos', 'llantas'):
+        if 'nit_cliente' not in df.columns:
+            return pd.Series(False, index=df.index)
+        return df['nit_cliente'].astype(str).str.strip().isin(acceso)
+    if tabla == 'servicios':
+        if 'id_llanta' not in df.columns:
+            return pd.Series(False, index=df.index)
+        ids = df['id_llanta'].dropna().astype(str).str.strip().unique().tolist()
+        df_ll = llantas_de_clientes(sorted(acceso), in_=('id_llanta', ids)) if ids else pd.DataFrame()
+        validas = set(df_ll['id_llanta'].astype(str)) if not df_ll.empty else set()
+        return df['id_llanta'].astype(str).str.strip().isin(validas)
+    return pd.Series(False, index=df.index)
 def subir_datos_csv(embedded=False):
     """Carga masiva desde CSV: solo agrega filas nuevas (INSERT), nunca sobrescribe ni borra."""
 
@@ -980,8 +999,9 @@ def subir_datos_csv(embedded=False):
     else:
         st.subheader("📤 Subir Datos desde CSV")
 
-    if not verificar_permiso(1):  # Solo Administrador puede subir CSV
+    if not verificar_permiso(2):  # Administrador y supervisor (este, solo de sus clientes)
         return
+    es_admin = st.session_state.get('nivel') == 1
 
     mostrar_aviso('csv')
     
@@ -989,8 +1009,10 @@ def subir_datos_csv(embedded=False):
     
     tipo_dato = st.selectbox(
         "Tipo de Datos",
-        options=["Clientes", "Vehículos", "Llantas", "Servicios", "Movimientos"]
+        options=(["Clientes"] if es_admin else []) + ["Vehículos", "Llantas", "Servicios", "Movimientos"]
     )
+    if not es_admin:
+        st.caption("Solo se agregan registros de tus clientes asignados; las demás filas se omiten.")
     
     hojas = {
         "Clientes": SHEET_CLIENTES,
@@ -1026,6 +1048,12 @@ def subir_datos_csv(embedded=False):
             return
 
         pk = rev['pk']
+        # Supervisor: solo filas de sus clientes
+        fuera_de_clientes = 0
+        if not es_admin and not rev['df_nuevos'].empty:
+            permitidas = filas_de_clientes_accesibles(rev['tabla'], rev['df_nuevos'])
+            fuera_de_clientes = int((~permitidas).sum())
+            rev['df_nuevos'] = rev['df_nuevos'][permitidas]
         n_nuevos = len(rev['df_nuevos'])
 
         st.subheader("Revisión antes de agregar")
@@ -1063,6 +1091,9 @@ def subir_datos_csv(embedded=False):
                        f"Valores permitidos: {', '.join(info['permitidos'])}.")
         if rev['ids_vacios']:
             st.warning(f"⚠️ {rev['ids_vacios']} fila(s) no tienen `{pk}` y se omitirán.")
+        if fuera_de_clientes:
+            st.warning(f"⚠️ {fuera_de_clientes} fila(s) son de clientes que no tienes asignados "
+                       "(o de llantas que no existen) y se **omitirán**.")
         if rev['columnas_ignoradas']:
             st.info("Columnas del archivo que no existen en la tabla y se ignorarán: "
                     + ", ".join(rev['columnas_ignoradas']))
@@ -2032,8 +2063,8 @@ def ver_llantas_disponibles():
         st.subheader("✅ Aprobar Reencauches")
         mostrar_aviso('aprob_reencauche')
 
-        if st.session_state.get('nivel', 99) != 1:
-            st.warning("⚠️ Solo el administrador puede aprobar reencauches")
+        if st.session_state.get('nivel', 99) not in (1, 2):
+            st.warning("⚠️ Solo el administrador y el supervisor pueden aprobar reencauches")
         else:
             # Solo las llantas pendientes de aprobación (filtrado en el servidor)
             llantas_reencauche = leer_filtrado(SHEET_LLANTAS, eq={'disponibilidad': 'reencauche',
@@ -3210,6 +3241,31 @@ def montaje_llantas(embedded=False):
                 f"  \n📋 Servicio de montaje registrado: {id_servicio}",
                 limpiar=['montaje_llanta', 'montaje_posicion'])
 
+LIMITE_LLANTAS_SERVICIO = 200
+
+def llantas_para_servicio(texto, nits):
+    """
+    Llantas (no FVU) de esos clientes cuyo ID contiene el texto o que están
+    montadas en esa placa (exacta; si no existe, las placas que la contienen). Montadas primero, por placa y posición.
+    """
+    nits = [str(n).strip() for n in nits if str(n).strip()]
+    if not nits or not texto:
+        return pd.DataFrame()
+    por_id = llantas_de_clientes(nits, COLS_LLANTA_SERVICIOS, contiene={'id_llanta': texto})
+    # Placa: si coincide exacta, solo ese vehículo; si no, las placas que la contienen
+    por_placa = llantas_de_clientes(nits, COLS_LLANTA_SERVICIOS, eq={'placa_actual': texto.upper()})
+    if por_placa.empty:
+        por_placa = llantas_de_clientes(nits, COLS_LLANTA_SERVICIOS, contiene={'placa_actual': texto})
+    df = pd.concat([d for d in (por_id, por_placa) if not d.empty], ignore_index=True) \
+        if not (por_id.empty and por_placa.empty) else pd.DataFrame()
+    if df.empty:
+        return df
+    df = df.drop_duplicates('id_llanta')
+    df = df[df['disponibilidad'].astype(str) != 'FVU']
+    df['_desmontada'] = df['disponibilidad'].astype(str) != 'al_piso'
+    df = df.sort_values(['_desmontada', 'placa_actual', 'posicion_actual', 'id_llanta'], na_position='last')
+    return df.drop(columns='_desmontada').head(LIMITE_LLANTAS_SERVICIO).reset_index(drop=True)
+
 def registrar_servicios(embedded=False):
     """Función para registrar servicios de mantenimiento"""
 
@@ -3224,27 +3280,23 @@ def registrar_servicios(embedded=False):
 
     st.subheader("Formulario de Servicio")
 
-    # Primero se elige el vehículo y se pulsa Buscar: solo entonces se
-    # consultan sus llantas montadas (antes se cargaban las de todo el cliente)
-    placas_srv = placas_de_clientes(nits_servicios())
-    filtro_placa_srv = st.selectbox("🚛 Vehículo", options=placas_srv, index=None,
-                                    placeholder="Elige el vehículo", key="srv_filtro_placa")
-    buscados = boton_buscar("srv_llantas", {'nits': tuple(nits_servicios()), 'placa': filtro_placa_srv},
-                            etiqueta="🔍 Buscar llantas")
-    if buscados is None:
+    # La llanta se busca por lo que escribe el usuario (ID, parte del ID o
+    # placa): solo se consultan las llantas que coinciden, no todas las del
+    # cliente. Sirve para llantas montadas y desmontadas (p. ej. una
+    # regrabación a una llanta en recambio); las FVU no se muestran.
+    texto_llanta = st.text_input("🔎 Llanta: escribe el ID (o parte del ID) o la placa del vehículo y pulsa Enter",
+                                 key="srv_buscar_llanta").strip()
+    if not texto_llanta:
+        st.info("Escribe el ID de la llanta o la placa del vehículo para elegir la llanta.")
         historial_servicios()
         return
-    if not buscados['placa']:
-        st.warning("Elige un vehículo y pulsa **Buscar llantas**.")
-        historial_servicios()
-        return
-
-    # Solo las llantas montadas en ese vehículo (filtrado en el servidor)
-    llantas_en_piso = llantas_por_estado(list(buscados['nits']), ['al_piso'], placa=buscados['placa'])
+    llantas_en_piso = llantas_para_servicio(texto_llanta, nits_servicios())
     if llantas_en_piso.empty:
-        st.warning(f"⚠️ El vehículo {buscados['placa']} no tiene llantas montadas")
+        st.warning(f"⚠️ No hay llantas que coincidan con «{texto_llanta}»")
         historial_servicios()
         return
+    if len(llantas_en_piso) >= LIMITE_LLANTAS_SERVICIO:
+        st.caption(f"Se muestran las primeras {LIMITE_LLANTAS_SERVICIO} coincidencias: escribe más datos para acotar.")
 
     # Determinar nombre de columna de placa (compatibilidad)
     placa_col = 'placa_actual' if 'placa_actual' in llantas_en_piso.columns else 'placa_vehiculo'
@@ -3264,7 +3316,8 @@ def registrar_servicios(embedded=False):
     with col1:
         llanta_opciones = llantas_en_piso['id_llanta'].values
         textos_ll = etiquetas(llantas_en_piso, 'id_llanta',
-                              lambda f: f"ID {f['id_llanta']} - Placa: {f.get(placa_col, 'N/A')}")
+                              lambda f: f"ID {f['id_llanta']} - Placa: {f.get(placa_col)} · Pos. {f.get(pos_col) or '?'}"
+                              if texto_limpio(f.get(placa_col)) else f"ID {f['id_llanta']} - {f.get('disponibilidad', '')}")
 
         id_llanta = st.selectbox(
             "ID Llanta",
@@ -3304,6 +3357,8 @@ def registrar_servicios(embedded=False):
     pos_prefill = str(posicion_actual).strip() if pd.notna(posicion_actual) and str(posicion_actual).strip().lower() != 'nan' else ''
     placa_srv = llanta_sel.get(placa_col, '')
     placa_srv = str(placa_srv).strip() if pd.notna(placa_srv) and str(placa_srv).strip().lower() != 'nan' else ''
+    if str(disp_ll) != 'al_piso':
+        placa_srv = ''  # llanta desmontada: el servicio no va asociado a un vehículo
     km_act, fecha_km_act = km_actual_vehiculo(placa_srv)
     st.info(
         f"**Llanta:** {id_llanta} | **Marca:** {marca_ll} | **Ref:** {ref_ll} | **Dimensión:** {dim_ll}  \n"
@@ -3315,8 +3370,9 @@ def registrar_servicios(embedded=False):
     if error_km:
         st.error(f"⚠️ {error_km}")
 
-    # La posición no se edita aquí: los cambios de posición se hacen en "Rotación Completa"
-    if not pos_prefill:
+    # La posición no se edita aquí: los cambios de posición se hacen en "Rotación Completa".
+    # Solo se exige a las llantas montadas.
+    if placa_srv and not pos_prefill:
         st.warning("⚠️ Esta llanta no tiene posición asignada. Asígnala en la pestaña **🔄 Rotación Completa** antes de registrar el servicio.")
 
     with col2:
@@ -3352,7 +3408,7 @@ def registrar_servicios(embedded=False):
         operario = st.text_input("👷 Operario", placeholder="No hay operarios asignados a este cliente", key="srv_operario_txt")
 
     if st.button("💾 Registrar Servicio", type="primary", key="srv_btn_registrar"):
-        if not pos_prefill:
+        if placa_srv and not pos_prefill:
             st.error("⚠️ La llanta no tiene posición asignada. Asígnala en la pestaña Rotación Completa antes de registrar el servicio")
             st.stop()
         if placa_srv and kilometraje <= 0:
@@ -3368,9 +3424,9 @@ def registrar_servicios(embedded=False):
             st.error("No se encontró la llanta seleccionada")
             st.stop()
 
-        placa = llanta_data.get('placa_actual', llanta_data.get('placa_vehiculo', ''))
+        placa = placa_srv
         nit_cliente = llanta_data['nit_cliente']
-        posicion = pos_prefill
+        posicion = pos_prefill if placa_srv else ''
         vida = llanta_data.get('vida_actual', llanta_data.get('vida', 1))
         disponibilidad = llanta_data.get('disponibilidad', '')
 
@@ -3458,6 +3514,7 @@ def registrar_servicios(embedded=False):
 
         st.session_state['servicio_completado'] = True
         st.session_state['id_llanta_servicio'] = id_llanta
+        st.session_state['servicio_llanta_montada'] = bool(placa_srv)
         avisar_y_recargar('servicio', mensaje, limpiar=[
             'srv_prof1', 'srv_prof2', 'srv_prof3', 'srv_balanceo', 'srv_reparacion', 'srv_despinche',
             'srv_regrabacion', 'srv_torqueo', 'srv_inspeccion', 'srv_insumos'])
@@ -3474,7 +3531,9 @@ def registrar_servicios(embedded=False):
                 st.rerun()
 
         with col2:
-            if embedded:
+            if not st.session_state.get('servicio_llanta_montada', True):
+                pass  # la llanta no está montada: no hay desmontaje que hacer
+            elif embedded:
                 # Cambia la sección de Servicios a Desmontaje (antes solo mostraba un aviso)
                 def _ir_a_desmontaje():
                     st.session_state['servicio_completado'] = False
@@ -4156,7 +4215,7 @@ def subir_exportar_datos():
     st.image("https://elchorroco.wordpress.com/wp-content/uploads/2025/10/megallanta-logo.png", width=200)
     st.header("📤 Subir / Exportar Datos")
 
-    if st.session_state.get('nivel') == 1:
+    if st.session_state.get('nivel') in (1, 2):
         tab_exportar, tab_subir = pestanas(["📥 Exportar", "📤 Subir CSV"], key="sec_datos")
     else:
         tab_exportar, tab_subir = True, False
@@ -4601,7 +4660,7 @@ def main():
                 "🔍 Estado de Llantas": "estado_llantas",
                 "🛠️ Servicios": "servicios_integrados",
                 "📊 Reportes y Análisis": "reportes",
-                "📥 Exportar Datos": "datos",
+                "📤 Subir / Exportar Datos": "datos",
                 "✏️ Editar/Eliminar Datos": "editar_datos",
                 "🔑 Mi Perfil": "mi_perfil"
             }
@@ -4642,7 +4701,7 @@ def main():
             if st.session_state['nivel'] == 1:
                 st.success("✅ Acceso Total al Sistema")
             elif st.session_state['nivel'] == 2:
-                st.info("✅ Vehículos, Llantas, Servicios (Montaje, Desmontaje, Alineación, Rotación), Reportes, Exportar, Editar datos, Mi Perfil\n❌ Clientes, Subir CSV, Usuarios")
+                st.info("✅ Vehículos, Llantas, Servicios (Montaje, Desmontaje, Alineación, Rotación), Aprobar reencauches, Reportes, Subir CSV y Exportar (sus clientes), Editar datos, Mi Perfil\n❌ Clientes, Usuarios")
             elif st.session_state['nivel'] == 3:
                 st.warning("✅ Llantas, Servicios (Montaje, Desmontaje, Alineación, Rotación), Reportes, Mi Perfil (solo registrar)\n❌ Vehículos, Clientes, Editar datos")
             elif st.session_state['nivel'] == 4:
