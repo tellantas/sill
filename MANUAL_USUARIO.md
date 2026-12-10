@@ -2,8 +2,8 @@
 
 ## Sistema Integrado de Llantas (SILL)
 
-**Versión:** 1.0  
-**Fecha:** septiembre de 2026  
+**Versión:** 1.1  
+**Fecha:** diciembre de 2026  
 **Dirigido a:** administradores, supervisores, operarios y administradores de cliente
 
 ---
@@ -23,6 +23,8 @@ Las opciones visibles dependen del nivel de acceso y de los clientes asignados a
 
 Si aparece el mensaje **Usuario, ID usuario o contraseña incorrectos**, verifique los datos e intente nuevamente. Si el problema continúa, contacte al administrador del sistema.
 
+Si aparece **Este usuario está desactivado**, el administrador bloqueó temporalmente su acceso. Solicite que lo reactive.
+
 ### Cerrar sesión
 
 Seleccione **Cerrar Sesión** en la barra lateral. Cierre siempre la sesión cuando utilice un equipo compartido.
@@ -31,10 +33,10 @@ Seleccione **Cerrar Sesión** en la barra lateral. Cierre siempre la sesión cua
 
 | Nivel | Rol | Opciones principales visibles |
 |---|---|---|
-| 1 | Administrador | Clientes, vehículos, llantas, estado de llantas, servicios, reportes, carga CSV, edición de datos y usuarios |
-| 2 | Supervisor | Vehículos, llantas, estado de llantas, servicios, reportes y edición de datos |
-| 3 | Operario | Llantas, estado de llantas, servicios y reportes |
-| 4 | Admin Cliente | Vehículos, llantas, estado de llantas, servicios y reportes de los clientes asignados |
+| 1 | Administrador | Clientes, vehículos, llantas, estado de llantas, servicios, reportes, subir/exportar datos, edición de datos y usuarios |
+| 2 | Supervisor | Vehículos, llantas, estado de llantas, servicios, reportes, subir/exportar datos de sus clientes, edición de datos, aprobación de reencauches de sus clientes y **Mis Operarios** |
+| 3 | Operario | Llantas, estado de llantas, servicios, reportes y exportación |
+| 4 | Admin Cliente | Vehículos, llantas, estado de llantas, servicios, reportes, exportación y edición de datos de los clientes asignados |
 
 Los usuarios de nivel 2, 3 y 4 únicamente pueden consultar los clientes que les hayan sido asignados. Si aparece un mensaje de permisos insuficientes, solicite al administrador que revise el nivel y los clientes asignados.
 
@@ -48,6 +50,8 @@ Después de iniciar sesión encontrará en la barra lateral:
 - El botón **Cerrar Sesión**.
 
 Seleccione una opción del menú para cambiar de módulo. Los formularios muestran un mensaje de confirmación cuando la operación se completa correctamente.
+
+Las pantallas de consulta (Estado de llantas, Ver vehículos, historial de servicios y Editar/Eliminar) no muestran información al abrirlas: elija los filtros y pulse **Buscar**. El resultado se conserva mientras no cambie los filtros.
 
 ## 5. Gestión de clientes
 
@@ -89,7 +93,9 @@ La placa no puede estar registrada previamente.
 
 ### Consultar vehículos
 
-Abra la pestaña **Ver Vehículos** para revisar los vehículos asociados a los clientes disponibles para su usuario.
+Abra la pestaña **Ver Vehículos**, elija los filtros y pulse **Buscar** para revisar los vehículos de los clientes disponibles para su usuario.
+
+El sistema mantiene el **kilometraje actual** de cada vehículo con el último registro. Un servicio, montaje o alineación nuevo no puede tener un kilometraje menor que el actual (sí igual).
 
 ## 7. Gestión de llantas
 
@@ -104,23 +110,19 @@ Abra la pestaña **Ver Vehículos** para revisar los vehículos asociados a los 
 
 El sistema muestra un mensaje verde con el ID asignado y limpia el campo **ID Llanta**; cliente, frente, marca, diseño y dimensión se conservan para registrar la siguiente llanta. No se permite repetir un **ID Llanta** opcional dentro del mismo cliente.
 
-### Consultar llantas
-
-Abra la pestaña **Ver Llantas** para consultar el inventario disponible para los clientes asignados.
-
 ### Consultar el estado de las llantas
 
 Ingrese a **Estado de Llantas** y utilice las siguientes pestañas:
 
-- **Ver Todas:** filtre por cliente, frente o disponibilidad.
-- **Aprobar Reencauches:** seleccione las llantas autorizadas e ingrese marca, referencia y precio del reencauche.
+- **Ver Todas:** filtre por cliente, frente o disponibilidad y pulse **Buscar**. Esta es la consulta de inventario de llantas.
+- **Aprobar Reencauches:** seleccione las llantas autorizadas, elija marca, referencia, dimensión y rin del **catálogo de reencauche** e ingrese el precio.
 - **Análisis de Costos:** consulte y recalcule el costo por kilómetro de una llanta.
 - **Asignación de Precios:** registre o actualice los precios por vida de la llanta.
   - **Asignación masiva:** filtre por cliente, marca, referencia, dimensión, vida actual o disponibilidad; elija la vida y el precio; marque las llantas (o use **Seleccionar las llantas filtradas**) y pulse **Aplicar a seleccionadas**.
   - **Editar precios llanta por llanta:** despliegue esta sección para cambiar precios individuales en la tabla.
   - Al guardar, los costos/km de las llantas modificadas se recalculan automáticamente.
 
-Las opciones de aprobación de reencauches y asignación de precios requieren permisos de administrador.
+La aprobación de reencauches la hacen el administrador y el supervisor (solo de sus clientes). La asignación de precios requiere permisos de administrador.
 
 ## 8. Servicios
 
@@ -134,7 +136,7 @@ Al guardar cualquier operación aparece un mensaje verde con el resultado y el f
 
 1. Abra **Registro de Servicio**.
 2. Ingrese la **Orden de Trabajo** y la **Planilla**, cuando correspondan.
-3. Seleccione el **ID Llanta**.
+3. Escriba el **ID de la llanta** (o parte de él) o la **placa** del vehículo y seleccione la llanta en la lista de coincidencias.
 4. Seleccione la **Fecha del Servicio**.
 5. Confirme el **Kilometraje**. La posición de la llanta se muestra solo como referencia y no se puede cambiar desde este formulario.
 6. Registre las profundidades interna, central y externa.
@@ -143,7 +145,9 @@ Al guardar cualquier operación aparece un mensaje verde con el resultado y el f
 9. Seleccione o escriba el **Operario**.
 10. Seleccione **Registrar Servicio**.
 
-Solo se pueden registrar servicios para llantas montadas y con posición asignada. Los cambios de posición se hacen únicamente en **Rotación Completa**.
+Las llantas montadas deben tener posición asignada y kilometraje. También se puede registrar un servicio a una llanta **desmontada** (por ejemplo, una regrabación a una llanta en recambio): se guarda sin placa, sin posición y sin kilometraje. Las llantas en **FVU** no aparecen. Los cambios de posición se hacen únicamente en **Rotación Completa**.
+
+Debajo del formulario está el **historial de servicios**: elija los filtros y pulse **Buscar**.
 
 ### Montar una llanta
 
@@ -165,7 +169,7 @@ No utilice una posición que ya esté ocupada. El kilometraje debe ser mayor que
 3. Seleccione la llanta montada.
 4. Seleccione la nueva disponibilidad: **recambio**, **reencauche** o **FVU**.
 5. Registre el kilometraje actual del vehículo.
-6. Cuando seleccione **FVU**, escriba la razón de fin de vida útil.
+6. Cuando seleccione **FVU**, elija la **clasificación FVU** del catálogo y, si hace falta, escriba un comentario.
 7. Seleccione o escriba el operario.
 8. Seleccione **Desmontar Llanta**.
 
@@ -193,20 +197,16 @@ Use **Historial de Alineaciones** para consultar registros anteriores y filtrarl
 
 ## 9. Reportes y exportación
 
-Ingrese a **Reportes y Análisis** y seleccione la pestaña requerida:
-
-- **Desgaste de Llantas:** muestra la evolución de las profundidades registradas.
-- **Servicios por Llanta:** muestra el resumen y detalle de servicios de una llanta.
-- **Servicios por Vehículo:** consulta el historial asociado a una placa.
-- **Estado de Flota:** presenta métricas generales de vehículos y llantas.
-- **Exportar Datos:** permite descargar información en formato CSV.
+**Reportes y Análisis** muestra el informe de Power BI configurado por el administrador. Si aún no está configurado, aparece un aviso.
 
 ### Exportar información
 
-1. Abra **Exportar Datos**.
+1. Ingrese a **Subir / Exportar Datos** (o **Exportar Datos**, según su nivel) y abra **Exportar**.
 2. Seleccione el conjunto requerido: servicios, llantas, vehículos, clientes o movimientos.
-3. Seleccione el botón del archivo CSV que aparece en pantalla.
-4. Guarde el archivo en una ubicación autorizada.
+3. Elija el cliente y el rango de fechas (por defecto, los últimos 12 meses). Solo el administrador puede exportar todo el historial.
+4. Seleccione el botón del archivo CSV que aparece en pantalla y guárdelo en una ubicación autorizada.
+
+El archivo se abre en Excel con tildes y ñ correctas.
 
 Los archivos exportados pueden contener información operativa o personal. No los comparta con personas no autorizadas.
 
@@ -222,7 +222,7 @@ Los usuarios autorizados pueden ingresar a **Editar/Eliminar Datos** y seleccion
 - **Clientes**
 - **Movimientos** (montajes, desmontajes y aprobaciones de reencauche)
 
-Seleccione el registro, modifique los campos necesarios y pulse **Guardar Cambios**. Para eliminarlo, pulse **Eliminar** y confirme la operación cuando el sistema lo solicite.
+Elija los filtros, pulse **Buscar**, seleccione el registro, modifique los campos necesarios y pulse **Guardar Cambios**. Para eliminarlo, pulse **Eliminar** y confirme la operación cuando el sistema lo solicite.
 
 La eliminación puede afectar historiales y relaciones entre registros. Antes de eliminar información, confirme que seleccionó el registro correcto. Prefiera corregir el registro cuando sea posible.
 
@@ -242,10 +242,10 @@ Al eliminar una rotación se borran el servicio y el movimiento. Si es la más r
 
 ## 11. Carga de archivos CSV
 
-Esta función está destinada exclusivamente al administrador.
+Esta función está destinada al administrador y al supervisor. El supervisor solo puede cargar vehículos, llantas, servicios y movimientos **de sus clientes**; las demás filas se omiten y se indica cuántas.
 
-1. Ingrese a **Subir Datos CSV**.
-2. Seleccione el **Tipo de Datos**: clientes, vehículos, llantas, servicios o movimientos.
+1. Ingrese a **Subir / Exportar Datos** y abra **Subir CSV**.
+2. Seleccione el **Tipo de Datos**: clientes (solo administrador), vehículos, llantas, servicios o movimientos.
 3. Seleccione el archivo CSV.
 4. Revise la vista previa y el bloque **Revisión antes de agregar**: registros actuales, cuántos se agregarán y el total esperado.
 5. Seleccione **Agregar N registros nuevos**.
@@ -258,11 +258,17 @@ La carga **solo agrega**: nunca modifica ni borra los datos existentes. Se omite
 - **Llantas, columna `disponibilidad`:** solo admite `llanta_nueva`, `al_piso`, `recambio`, `reencauche` o `FVU` (se acepta en minúsculas, p. ej. "fvu").
 - **Llantas, servicios y movimientos:** solo se compara el ID, porque un dato repetido puede ser legítimo (por ejemplo, un servicio que se volvió a ejecutar). Las columnas del archivo que no existen en la tabla se ignoran. Al terminar se muestra el total antes y después de la carga.
 
+**Codificación y tildes:**
+- Se aceptan archivos guardados desde Excel ("CSV" o "CSV UTF-8") con separador coma o punto y coma.
+- Las palabras dañadas conocidas se corrigen solas (por ejemplo, "S�" → "Sí").
+- En `tipo_servicio` se usan los nombres oficiales: los servicios con tilde (Inspección, Regrabación…) y los movimientos sin tilde (`montaje`, `desmontaje`, `rotacion`, `aprobacion_reencauche`).
+- Las filas con letras dañadas (�) que no se pueden corregir se omiten con aviso. Corrija el archivo y guárdelo como **CSV UTF-8**.
+
 El archivo debe incluir la columna de ID de la tabla (`id_cliente`, `id_vehiculo`, `id_llanta`, `id_servicio` o `id_movimiento`). Utilice **Cancelar** si la estructura o la información no son correctas.
 
 ## 12. Gestión de usuarios
 
-Esta función está destinada exclusivamente al administrador.
+La gestión completa está destinada al administrador. El supervisor tiene la opción **Mis Operarios** (ver más abajo).
 
 ### Crear un usuario
 
@@ -277,13 +283,23 @@ Esta función está destinada exclusivamente al administrador.
 
 - Use **Ver Usuarios** para consultar niveles y clientes asignados.
 - Use **Editar/Eliminar** para actualizar los datos o retirar un usuario.
+- Para bloquear temporalmente a un usuario sin borrarlo (por ejemplo, un empleado que sale por un tiempo), desmarque **Usuario activo (puede iniciar sesión)** y guarde. Para devolverle el acceso, vuelva a marcarla. En **Ver Usuarios** los usuarios desactivados aparecen con 🔒.
 - No es posible editar desde esta sección el mismo usuario que tiene la sesión abierta.
+
+### Mis Operarios (supervisor)
+
+1. Ingrese a **Mis Operarios**. Aparecen los operarios cuyos clientes están todos asignados a usted.
+2. Seleccione el operario.
+3. Cambie el nombre de usuario, el nombre completo o la contraseña (escríbala dos veces).
+4. Seleccione **Guardar Cambios**.
+
+El nivel, los clientes asignados y la activación de un usuario solo los cambia el administrador.
 
 Asigne únicamente los permisos y clientes necesarios para las funciones de cada persona.
 
 ## 13. Mi perfil
 
-Ingrese a **Mi Perfil** para consultar y actualizar sus datos personales disponibles. Complete los cambios y seleccione **Guardar Cambios**.
+Ingrese a **Mi Perfil** para cambiar su **nombre de usuario**, su **nombre completo** o su **contraseña** (escríbala dos veces; deje el campo vacío para conservar la actual). Seleccione **Guardar Cambios**. El nivel de acceso no se puede cambiar desde aquí.
 
 ## 14. Recomendaciones de uso
 
@@ -298,7 +314,7 @@ Ingrese a **Mi Perfil** para consultar y actualizar sus datos personales disponi
 
 ### No puedo iniciar sesión
 
-Revise usuario (o ID usuario) y contraseña. Si el error continúa, solicite al administrador que confirme que el usuario existe y está activo.
+Revise usuario (o ID usuario) y contraseña. Si aparece **Este usuario está desactivado**, solicite al administrador que lo reactive. Si el error continúa, solicite al administrador que confirme que el usuario existe.
 
 ### No aparece un cliente o un vehículo
 
@@ -314,7 +330,7 @@ Verifique que la llanta pertenezca al cliente seleccionado y tenga una disponibi
 
 ### No puedo registrar un servicio
 
-Verifique que la llanta esté montada, que tenga posición asignada (si no la tiene, asígnela en **Rotación Completa**) y que el kilometraje sea válido.
+Si la llanta está montada, verifique que tenga posición asignada (si no la tiene, asígnela en **Rotación Completa**) y que el kilometraje no sea menor que el kilometraje actual del vehículo. Las llantas en FVU no admiten servicios.
 
 ### No puedo ejecutar una rotación
 
