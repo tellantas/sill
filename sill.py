@@ -4,7 +4,7 @@ import pandas as pd
 from datetime import datetime
 import json
 from db import (leer_hoja, leer_hoja_fresco, escribir_hoja, get_supabase_client,
-                validar_carga_masiva, agregar_registros, contar_filas,
+                validar_carga_masiva, leer_csv_subido, agregar_registros, contar_filas,
                 leer_filtrado, leer_registro, insertar_filas, actualizar_fila,
                 guardar_filas, eliminar_fila, max_consecutivo,
                 consecutivo_y_ancho, formatear_consecutivo, siguiente_id,
@@ -1030,13 +1030,14 @@ def subir_datos_csv(embedded=False):
 
     if archivo is not None:
         try:
-            # dtype=str conserva ceros iniciales en NIT e IDs
-            df_nuevo = pd.read_csv(archivo, encoding='utf-8', dtype=str)
-            df_nuevo.columns = [str(c).strip() for c in df_nuevo.columns]
+            df_nuevo, codificacion = leer_csv_subido(archivo)
         except Exception as e:
             st.error(f"Error al leer el archivo: {str(e)}")
-            st.info("Asegúrate de que el CSV tenga las columnas correctas y esté codificado en UTF-8")
+            st.info("Asegúrate de que el archivo sea un CSV con las columnas correctas")
             return
+        if codificacion != 'utf-8-sig':
+            st.info("ℹ️ El archivo no venía en UTF-8 (es normal al guardarlo desde Excel). "
+                    "Se leyó como Windows-1252 para conservar las tildes y la ñ.")
 
         st.write(f"**Vista previa de los datos** ({len(df_nuevo)} filas en el archivo):")
         st.dataframe(df_nuevo.head(), use_container_width=True, hide_index=True)
@@ -1089,6 +1090,11 @@ def subir_datos_csv(embedded=False):
             detalle = ", ".join(f'"{v}" ({n} fila(s))' for v, n in info['valores'].items())
             st.warning(f"⚠️ Valores no válidos en la columna `{col}`: {detalle}. Esas filas se **omitirán**. "
                        f"Valores permitidos: {', '.join(info['permitidos'])}.")
+        for col, valores in rev.get('textos_danados', {}).items():
+            detalle = ", ".join(f'"{v}" ({n} fila(s))' for v, n in valores.items())
+            st.warning(f"⚠️ La columna `{col}` tiene letras dañadas (�) que no se pudieron corregir: "
+                       f"{detalle}. Esas filas se **omitirán**. Corrija las tildes en el archivo, "
+                       "guárdelo como **CSV UTF-8** y vuelva a subirlo.")
         if rev['ids_vacios']:
             st.warning(f"⚠️ {rev['ids_vacios']} fila(s) no tienen `{pk}` y se omitirán.")
         if fuera_de_clientes:

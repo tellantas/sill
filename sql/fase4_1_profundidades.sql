@@ -6,7 +6,8 @@
 -- rotación...), con el desgaste ya calculado.
 --
 -- Criterios:
---   * Una profundidad en 0 (o vacía) es "no medida": no cuenta en el
+--   * Una profundidad en 0, vacía o mayor a 30 mm (error de digitación)
+--     es "no medida": no cuenta en el
 --     promedio. Un registro sin ninguna profundidad medida no aparece.
 --   * profundidad_promedio = promedio de las profundidades medidas.
 --   * Doble registro _M/_S: si los dos registros de un mismo evento traen
@@ -67,6 +68,14 @@ select count(*) filter (where least(profundidad_1, profundidad_2, profundidad_3)
        count(*) filter (where greatest(profundidad_1, profundidad_2, profundidad_3) > 30) as mayores_30
   from servicios;
 
+-- P4. Registros con alguna profundidad mayor a 30 mm (para corregirlos en
+--     la app; mientras tanto la vista toma ese valor como "no medido")
+select id_servicio, id_llanta, fecha, tipo_servicio,
+       profundidad_1, profundidad_2, profundidad_3
+  from servicios
+ where greatest(profundidad_1, profundidad_2, profundidad_3) > 30
+ order by id_llanta, fecha_dt;
+
 -- ============================ fin de la parte 1 ============================
 
 
@@ -77,15 +86,17 @@ begin;
 
 create or replace view vw_profundidades as
 with medidas as (
-    -- Profundidades medidas (0, vacía o negativa = no medida)
+    -- Profundidades medidas (0, vacía, negativa o mayor a 30 mm = no medida)
     select s.id_servicio, s.id_llanta, s.placa_vehiculo, s.posicion,
            coalesce(s.vida, 1) as vida, s.tipo_servicio, s.fecha, s.fecha_dt,
            s."timestamp", s.kilometraje, s.km_llanta,
-           case when s.profundidad_1 > 0 then s.profundidad_1 end as profundidad_1,
-           case when s.profundidad_2 > 0 then s.profundidad_2 end as profundidad_2,
-           case when s.profundidad_3 > 0 then s.profundidad_3 end as profundidad_3
+           case when s.profundidad_1 > 0 and s.profundidad_1 <= 30 then s.profundidad_1 end as profundidad_1,
+           case when s.profundidad_2 > 0 and s.profundidad_2 <= 30 then s.profundidad_2 end as profundidad_2,
+           case when s.profundidad_3 > 0 and s.profundidad_3 <= 30 then s.profundidad_3 end as profundidad_3
       from servicios s
-     where s.profundidad_1 > 0 or s.profundidad_2 > 0 or s.profundidad_3 > 0
+     where (s.profundidad_1 > 0 and s.profundidad_1 <= 30)
+        or (s.profundidad_2 > 0 and s.profundidad_2 <= 30)
+        or (s.profundidad_3 > 0 and s.profundidad_3 <= 30)
 ),
 unicas as (
     -- Una sola fila por medición repetida (par _M/_S del mismo evento)
