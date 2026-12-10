@@ -24,6 +24,10 @@ def _get_config(nombre: str) -> str:
         # Sin .streamlit/secrets.toml (p. ej. en Railway) st.secrets lanza excepción
         return ""
 
+def leer_config(nombre: str) -> str:
+    """Valor de configuración (variable de entorno en Railway o st.secrets); "" si no existe."""
+    return _get_config(nombre)
+
 def _get_supabase_url() -> str:
     return _get_config("SUPABASE_URL")
 
@@ -175,10 +179,12 @@ _IN_MAX_LIMITE = 300
 
 def leer_filtrado(nombre_hoja: str, columnas: str = "*", eq: dict | None = None,
                   in_: tuple | None = None, orden: str | None = None, desc: bool = False,
-                  limite: int | None = None, rango: dict | None = None) -> pd.DataFrame:
+                  limite: int | None = None, rango: dict | None = None,
+                  contiene: dict | None = None) -> pd.DataFrame:
     """
     Lee solo las filas que cumplen los filtros, aplicados en el servidor.
       eq:     {"columna": valor, ...}        → columna = valor
+      contiene: {"columna": "texto"}         → columna contiene el texto (sin distinguir mayúsculas)
       in_:    ("columna", [valores, ...])    → columna IN (valores), por lotes
       rango:  {"columna": (desde, hasta)}    → desde <= columna <= hasta (None = sin límite)
       orden/desc/limite: trae solo las primeras `limite` filas en ese orden.
@@ -190,6 +196,8 @@ def leer_filtrado(nombre_hoja: str, columnas: str = "*", eq: dict | None = None,
     def _aplicar_eq(q):
         for col, val in (eq or {}).items():
             q = q.eq(col, val)
+        for col, texto in (contiene or {}).items():
+            q = q.ilike(col, f"%{texto}%")
         for col, (desde, hasta) in (rango or {}).items():
             if desde is not None:
                 q = q.gte(col, str(desde))
@@ -226,6 +234,48 @@ def leer_filtrado(nombre_hoja: str, columnas: str = "*", eq: dict | None = None,
     if not filas:
         return pd.DataFrame(columns=None if columnas == "*" else [c.strip() for c in columnas.split(",")])
     return _postprocess(pd.DataFrame(filas), nombre_hoja)
+
+
+def leer_por_partes(nombre_hoja: str, columnas: str = "*", eq: dict | None = None,
+                    in_: tuple | None = None, rango: dict | None = None):
+    """
+    Igual que leer_filtrado, pero entrega los datos por partes (DataFrames de
+    hasta 1.000 filas) en vez de juntarlos todos. Sirve para exportar tablas
+    grandes sin tener toda la tabla en memoria a la vez.
+    """
+    sb = get_supabase_client()
+    table_name = TABLE_MAP.get(nombre_hoja, nombre_hoja)
+    order_col = _ORDER_COLS.get(table_name)
+
+    def _consulta(lote_in):
+        q = sb.table(table_name).select(columnas)
+        for col, val in (eq or {}).items():
+            q = q.eq(col, val)
+        for col, (desde, hasta) in (rango or {}).items():
+            if desde is not None:
+                q = q.gte(col, str(desde))
+            if hasta is not None:
+                q = q.lte(col, str(hasta))
+        if lote_in is not None:
+            q = q.in_(in_[0], lote_in)
+        if order_col:
+            q = q.order(order_col)
+        return q
+
+    if in_ is not None:
+        valores = list(dict.fromkeys(str(v) for v in in_[1]))
+        lotes = [valores[i:i + _IN_CHUNK] for i in range(0, len(valores), _IN_CHUNK)]
+    else:
+        lotes = [None]
+    for lote_in in lotes:
+        inicio = 0
+        while True:
+            filas = _consulta(lote_in).range(inicio, inicio + _PAGE_SIZE - 1).execute().data or []
+            if filas:
+                yield _postprocess(pd.DataFrame(filas), nombre_hoja)
+            if len(filas) < _PAGE_SIZE:
+                break
+            inicio += _PAGE_SIZE
 
 
 def leer_registro(nombre_hoja: str, pk_val, columnas: str = "*") -> pd.Series | None:
