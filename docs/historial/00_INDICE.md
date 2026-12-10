@@ -13,7 +13,7 @@ Registro interno para seguimiento de calidad. Cada documento resume un cambio gr
 | 07 | [Historial de profundidades](07_profundidades.md) | `fase4_1_profundidades.sql` | En producción |
 | 08 | [Limpieza de tablas y revisión de fechas](08_limpieza_fechas.md) | `limpieza_1.sql` · `fase5_0` | En producción |
 | 09 | [Acentos dañados](09_acentos.md) | PR #18 · `fase5_1_acentos.sql` | En producción |
-| 10 | [Usuarios iniciales, operarios del supervisor y usuarios inactivos](10_usuarios.md) | PR #19 · SQL de usuarios | PR #19 pendiente de merge |
+| 10 | [Usuarios iniciales, operarios del supervisor y usuarios inactivos](10_usuarios.md) | PR #19 · SQL de usuarios | En producción |
 
 Reglas de trabajo usadas en todos los cambios:
 - Los SQL se ejecutan a mano en el SQL Editor de Supabase, por partes y una consulta a la vez.
