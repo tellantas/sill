@@ -943,7 +943,13 @@ def login():
             if 'id_usuario' in df_usuarios.columns and ingreso:
                 coincide = coincide | (df_usuarios['id_usuario'].astype(str).str.strip().str.upper() == ingreso.upper())
             user_data = df_usuarios[coincide & (df_usuarios['password_hash'] == password)]
-            
+
+            # Usuario desactivado (activo = false): no puede entrar, pero no se borra
+            if not user_data.empty and 'activo' in user_data.columns \
+                    and str(user_data.iloc[0]['activo']).strip() == 'No':
+                st.error("🔒 Este usuario está desactivado. Contacta al administrador.")
+                return
+
             if not user_data.empty:
                 st.session_state['logged_in'] = True
                 # Guardar siempre el nombre de usuario real, aunque se haya ingresado con el ID
@@ -4396,12 +4402,89 @@ def mi_perfil():
 
             avisar_y_recargar('perfil', "✅ Perfil actualizado con éxito")
 
+def operarios_del_supervisor(df_usuarios):
+    """Operarios (nivel 3) cuyos clientes están todos asignados al supervisor actual."""
+    mis_clientes = {str(c).strip() for c in obtener_clientes_accesibles()}
+    if df_usuarios.empty or not mis_clientes:
+        return df_usuarios.iloc[0:0]
+
+    def a_cargo(fila):
+        try:
+            nivel = int(fila.get('nivel'))
+        except (TypeError, ValueError):
+            return False
+        clientes = {c.strip() for c in limpiar_clientes_asignados(fila.get('clientes_asignados', '')).split(',') if c.strip()}
+        return nivel == 3 and bool(clientes) and clientes <= mis_clientes
+
+    return df_usuarios[df_usuarios.apply(a_cargo, axis=1)]
+
+
+def editar_operarios_supervisor():
+    """Supervisor: cambia usuario, nombre y contraseña de sus operarios (no el nivel ni los clientes)."""
+    st.subheader("Mis operarios")
+    st.caption("Puedes cambiar el nombre de usuario, el nombre completo y la contraseña de los operarios "
+               "de tus clientes. El nivel y los clientes asignados solo los cambia un administrador.")
+    mostrar_aviso('ed_operario')
+
+    df_usuarios = leer_hoja(SHEET_USUARIOS)
+    operarios = operarios_del_supervisor(df_usuarios)
+    if operarios.empty:
+        st.info("No tienes operarios asignados a tus clientes")
+        return
+
+    st.dataframe(operarios.reindex(columns=['id_usuario', 'usuario', 'nombre']),
+                 use_container_width=True, hide_index=True)
+
+    id_sel = st.selectbox(
+        "Seleccionar operario", options=operarios['id_usuario'].tolist(),
+        format_func=lambda i: f"[{i}] {operarios.loc[operarios['id_usuario'] == i, 'nombre'].values[0]}",
+        key="sup_operario_sel")
+    op = operarios[operarios['id_usuario'] == id_sel].iloc[0]
+
+    col1, col2 = st.columns(2)
+    with col1:
+        edit_usuario = st.text_input("Nombre de Usuario", value=op.get('usuario', ''), key=f"sup_op_usuario_{id_sel}")
+        edit_nombre = st.text_input("Nombre Completo", value=op.get('nombre', ''), key=f"sup_op_nombre_{id_sel}")
+    with col2:
+        edit_password = st.text_input("Nueva Contraseña (dejar vacío para mantener)", type="password",
+                                      key=f"sup_op_password_{id_sel}")
+        confirmar = st.text_input("Confirmar Contraseña", type="password", key=f"sup_op_confirmar_{id_sel}")
+
+    if st.button("💾 Guardar Cambios", key="sup_op_guardar", type="primary"):
+        edit_usuario, edit_nombre = edit_usuario.strip(), edit_nombre.strip()
+        if not edit_usuario or not edit_nombre:
+            st.error("El nombre de usuario y el nombre completo no pueden estar vacíos")
+            return
+        if edit_password and edit_password != confirmar:
+            st.error("Las contraseñas no coinciden")
+            return
+        df_todos = leer_hoja_fresco(SHEET_USUARIOS)
+        # Se vuelve a comprobar con datos frescos que siga siendo su operario
+        if id_sel not in operarios_del_supervisor(df_todos)['id_usuario'].tolist():
+            st.error("Este usuario ya no es un operario de tus clientes")
+            return
+        otros = df_todos[df_todos['id_usuario'] != id_sel]
+        if existe_valor(otros, 'usuario', edit_usuario):
+            st.error("Este nombre de usuario ya existe")
+            return
+        cambios = {'usuario': edit_usuario, 'nombre': edit_nombre}
+        if edit_password:
+            cambios['password_hash'] = edit_password
+        actualizar_fila(SHEET_USUARIOS, id_sel, cambios)
+        avisar_y_recargar('ed_operario', f"✅ Operario {edit_usuario} actualizado",
+                          limpiar=[f"sup_op_password_{id_sel}", f"sup_op_confirmar_{id_sel}"])
+
+
 def gestion_usuarios():
-    """Función para gestionar usuarios (solo nivel 1)"""
-    
+    """Gestión de usuarios: administrador (todo) y supervisor (solo sus operarios)"""
+
     st.image("https://elchorroco.wordpress.com/wp-content/uploads/2025/10/megallanta-logo.png", width=200)
     st.header("👥 Gestión de Usuarios")
-    
+
+    if st.session_state.get('nivel') == 2:
+        editar_operarios_supervisor()
+        return
+
     if not verificar_permiso(1):
         return
     
@@ -4473,9 +4556,11 @@ def gestion_usuarios():
         df_clientes = leer_hoja(SHEET_CLIENTES)
         
         for idx, row in df_usuarios.iterrows():
-            with st.expander(f"👤 {row.get('nombre', 'N/A')} - Nivel {row.get('nivel', 'N/A')}"):
+            desactivado = " 🔒 (desactivado)" if row.get('activo', 'Sí') == 'No' else ""
+            with st.expander(f"👤 {row.get('nombre', 'N/A')} - Nivel {row.get('nivel', 'N/A')}{desactivado}"):
                 st.write(f"**ID Usuario:** {row.get('id_usuario', 'N/A')}")
                 st.write(f"**Usuario:** {row.get('usuario', 'N/A')}")
+                st.write(f"**Estado:** {'🟢 Activo' if row.get('activo', 'Sí') != 'No' else '🔒 Desactivado'}")
                 nivel = row.get('nivel', 0)
                 st.write(f"**Nivel:** {nivel} - {'Administrador' if nivel==1 else 'Supervisor' if nivel==2 else 'Operario' if nivel==3 else 'Admin Cliente'}")
                 
@@ -4546,6 +4631,13 @@ def gestion_usuarios():
                         key="edit_nivel_usuario"
                     )
 
+                edit_activo = st.checkbox(
+                    "Usuario activo (puede iniciar sesión)",
+                    value=usuario_data.get('activo', 'Sí') != 'No',
+                    key=f"edit_activo_usuario_{usuario_editar}",
+                    help="Desmárcalo para bloquear la entrada sin borrar el usuario "
+                         "(p. ej. un empleado que sale temporalmente). Se puede volver a activar.")
+
                 # Asignar clientes si el nivel lo requiere
                 edit_clientes = ""
                 if edit_nivel in [2, 3, 4]:
@@ -4591,6 +4683,7 @@ def gestion_usuarios():
                             df_todos.loc[df_todos['usuario'] == edit_usuario, 'nombre'] = edit_nombre
                             df_todos.loc[df_todos['usuario'] == edit_usuario, 'nivel'] = edit_nivel
                             df_todos.loc[df_todos['usuario'] == edit_usuario, 'clientes_asignados'] = edit_clientes
+                            df_todos.loc[df_todos['usuario'] == edit_usuario, 'activo'] = 'Sí' if edit_activo else 'No'
 
                             # Solo actualizar contraseña si se proporcionó una nueva
                             if edit_password:
@@ -4668,6 +4761,7 @@ def main():
                 "📊 Reportes y Análisis": "reportes",
                 "📤 Subir / Exportar Datos": "datos",
                 "✏️ Editar/Eliminar Datos": "editar_datos",
+                "👥 Mis Operarios": "usuarios",
                 "🔑 Mi Perfil": "mi_perfil"
             }
         # Nivel 3 (Operario): Llantas, Servicios, Reportes (solo ver, no editar)
@@ -4707,7 +4801,7 @@ def main():
             if st.session_state['nivel'] == 1:
                 st.success("✅ Acceso Total al Sistema")
             elif st.session_state['nivel'] == 2:
-                st.info("✅ Vehículos, Llantas, Servicios (Montaje, Desmontaje, Alineación, Rotación), Aprobar reencauches, Reportes, Subir CSV y Exportar (sus clientes), Editar datos, Mi Perfil\n❌ Clientes, Usuarios")
+                st.info("✅ Vehículos, Llantas, Servicios (Montaje, Desmontaje, Alineación, Rotación), Aprobar reencauches, Reportes, Subir CSV y Exportar (sus clientes), Editar datos, Mis operarios (usuario, nombre y contraseña), Mi Perfil\n❌ Clientes, otros usuarios")
             elif st.session_state['nivel'] == 3:
                 st.warning("✅ Llantas, Servicios (Montaje, Desmontaje, Alineación, Rotación), Reportes, Mi Perfil (solo registrar)\n❌ Vehículos, Clientes, Editar datos")
             elif st.session_state['nivel'] == 4:
