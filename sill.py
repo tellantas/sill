@@ -943,7 +943,13 @@ def login():
             if 'id_usuario' in df_usuarios.columns and ingreso:
                 coincide = coincide | (df_usuarios['id_usuario'].astype(str).str.strip().str.upper() == ingreso.upper())
             user_data = df_usuarios[coincide & (df_usuarios['password_hash'] == password)]
-            
+
+            # Usuario desactivado (activo = false): no puede entrar, pero no se borra
+            if not user_data.empty and 'activo' in user_data.columns \
+                    and str(user_data.iloc[0]['activo']).strip() == 'No':
+                st.error("🔒 Este usuario está desactivado. Contacta al administrador.")
+                return
+
             if not user_data.empty:
                 st.session_state['logged_in'] = True
                 # Guardar siempre el nombre de usuario real, aunque se haya ingresado con el ID
@@ -4550,9 +4556,11 @@ def gestion_usuarios():
         df_clientes = leer_hoja(SHEET_CLIENTES)
         
         for idx, row in df_usuarios.iterrows():
-            with st.expander(f"👤 {row.get('nombre', 'N/A')} - Nivel {row.get('nivel', 'N/A')}"):
+            desactivado = " 🔒 (desactivado)" if row.get('activo', 'Sí') == 'No' else ""
+            with st.expander(f"👤 {row.get('nombre', 'N/A')} - Nivel {row.get('nivel', 'N/A')}{desactivado}"):
                 st.write(f"**ID Usuario:** {row.get('id_usuario', 'N/A')}")
                 st.write(f"**Usuario:** {row.get('usuario', 'N/A')}")
+                st.write(f"**Estado:** {'🟢 Activo' if row.get('activo', 'Sí') != 'No' else '🔒 Desactivado'}")
                 nivel = row.get('nivel', 0)
                 st.write(f"**Nivel:** {nivel} - {'Administrador' if nivel==1 else 'Supervisor' if nivel==2 else 'Operario' if nivel==3 else 'Admin Cliente'}")
                 
@@ -4623,6 +4631,13 @@ def gestion_usuarios():
                         key="edit_nivel_usuario"
                     )
 
+                edit_activo = st.checkbox(
+                    "Usuario activo (puede iniciar sesión)",
+                    value=usuario_data.get('activo', 'Sí') != 'No',
+                    key=f"edit_activo_usuario_{usuario_editar}",
+                    help="Desmárcalo para bloquear la entrada sin borrar el usuario "
+                         "(p. ej. un empleado que sale temporalmente). Se puede volver a activar.")
+
                 # Asignar clientes si el nivel lo requiere
                 edit_clientes = ""
                 if edit_nivel in [2, 3, 4]:
@@ -4668,6 +4683,7 @@ def gestion_usuarios():
                             df_todos.loc[df_todos['usuario'] == edit_usuario, 'nombre'] = edit_nombre
                             df_todos.loc[df_todos['usuario'] == edit_usuario, 'nivel'] = edit_nivel
                             df_todos.loc[df_todos['usuario'] == edit_usuario, 'clientes_asignados'] = edit_clientes
+                            df_todos.loc[df_todos['usuario'] == edit_usuario, 'activo'] = 'Sí' if edit_activo else 'No'
 
                             # Solo actualizar contraseña si se proporcionó una nueva
                             if edit_password:
