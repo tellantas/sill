@@ -4,7 +4,10 @@ Reemplaza la conexión a Google Sheets manteniendo la misma interfaz:
   leer_hoja(nombre) → pd.DataFrame
   escribir_hoja(nombre, df) → pd.DataFrame | None
 """
+import io
 import os
+import re
+import unicodedata
 import streamlit as st
 import pandas as pd
 from supabase import create_client, Client
@@ -577,6 +580,124 @@ def _norm_natural(col: str, x) -> str:
     return s.upper()
 
 
+# ─────────────────────────────────────────────────────────────
+# Textos con acentos dañados en archivos CSV
+# ─────────────────────────────────────────────────────────────
+
+_REEMPLAZO = '�'   # "�": el carácter que queda cuando se perdió una letra
+_LETRAS = 'A-Za-zÁÉÍÓÚÑÜáéíóúñü'
+_RE_PALABRA_DANADA = re.compile(f'[{_LETRAS}{_REEMPLAZO}]*{_REEMPLAZO}[{_LETRAS}{_REEMPLAZO}]*')
+# Doble codificación: "ó" guardado como UTF-8 y leído como Windows-1252 → "Ã³"
+_RE_DOBLE_CODIFICACION = re.compile('[ÃÂ][\u0080-¿‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]')
+
+# Palabras con tilde que se pueden reconstruir cuando llegan con "�"
+_PALABRAS_CON_TILDE = [
+    'sí', 'inspección', 'rotación', 'reparación', 'regrabación', 'aprobación',
+    'alineación', 'posición', 'observación', 'revisión', 'medición', 'condición',
+    'dirección', 'tracción', 'presión', 'información', 'ubicación', 'operación',
+    'válvula', 'vehículo', 'neumático', 'camión', 'tráiler', 'línea', 'garantía',
+    'técnico', 'mecánico', 'código', 'número', 'último', 'mínimo', 'máximo',
+    'kilómetros', 'día', 'días', 'año', 'años', 'daño', 'daños', 'pestaña', 'más',
+    'después', 'según', 'envía', 'pérdida', 'perforación', 'separación', 'talón',
+    'compañía', 'logística', 'bogotá', 'medellín', 'cúcuta', 'ibagué',
+]
+_TIPOS_MOVIMIENTO = ['montaje', 'desmontaje', 'rotacion', 'aprobacion_reencauche']
+_TIPOS_SERVICIO = ['Inspección', 'Regrabación', 'Reparación', 'Balanceo', 'Despinche', 'Torqueo']
+
+
+def _sin_tildes(s: str) -> str:
+    return ''.join(c for c in unicodedata.normalize('NFD', s) if unicodedata.category(c) != 'Mn')
+
+
+def _misma_mayuscula(original: str, palabra: str) -> str:
+    letras = [c for c in original if c.isalpha() and c != _REEMPLAZO]
+    if len(letras) > 1 and all(c.isupper() for c in letras):
+        return palabra.upper()
+    if original[:1].isupper():
+        return palabra[:1].upper() + palabra[1:]
+    return palabra
+
+
+def _palabra_reparada(danada: str):
+    """'Inspecci�n' → 'Inspección'. None si no es una palabra conocida."""
+    patron = re.compile('^' + re.sub(f'{_REEMPLAZO}+', '[áéíóúñü]',
+                                     re.escape(danada.lower())) + '$')
+    for palabra in _PALABRAS_CON_TILDE:
+        if patron.match(palabra):
+            return _misma_mayuscula(danada, palabra)
+    return None
+
+
+def _letra_doble_codificacion(m):
+    """'Ã³' → 'ó' (si el par no es una letra válida, se deja igual)."""
+    for codificacion in ('cp1252', 'latin-1'):
+        try:
+            return m.group(0).encode(codificacion).decode('utf-8')
+        except (UnicodeEncodeError, UnicodeDecodeError):
+            continue
+    return m.group(0)
+
+
+def reparar_texto(valor):
+    """
+    Corrige un texto de un CSV:
+      - doble codificación ("InspecciÃ³n" → "Inspección", "ï¿½" → "�")
+      - palabras conocidas que llegaron con "�" ("S�" → "Sí")
+    Las palabras con "�" que no se reconocen se dejan igual.
+    """
+    if not isinstance(valor, str) or not valor:
+        return valor
+    # "�" guardado en UTF-8 y leído como Windows-1252 se ve como "ï¿½"
+    s = valor.replace('ï¿½', _REEMPLAZO)
+    if _RE_DOBLE_CODIFICACION.search(s):
+        s = _RE_DOBLE_CODIFICACION.sub(_letra_doble_codificacion, s)
+    if _REEMPLAZO in s:
+        for danada in sorted(set(_RE_PALABRA_DANADA.findall(s)), key=len, reverse=True):
+            buena = _palabra_reparada(danada)
+            if buena:
+                s = s.replace(danada, buena)
+    return unicodedata.normalize('NFC', s)
+
+
+def normalizar_tipo_servicio(valor):
+    """
+    Deja tipo_servicio con el nombre que usa la app:
+      movimientos (código sin tilde): 'Rotación' → 'rotacion'
+      servicios: 'inspeccion, BALANCEO' → 'Inspección, Balanceo'
+    Los valores desconocidos se dejan igual.
+    """
+    if not isinstance(valor, str) or not valor.strip():
+        return valor
+    clave = '_'.join(_sin_tildes(valor).lower().replace('-', ' ').split())
+    if clave in _TIPOS_MOVIMIENTO:
+        return clave
+    oficiales = {_sin_tildes(t).lower(): t for t in _TIPOS_SERVICIO}
+    partes = [p.strip() for p in valor.split(',') if p.strip()]
+    return ', '.join(oficiales.get(_sin_tildes(p).lower(), p) for p in partes)
+
+
+def leer_csv_subido(archivo):
+    """
+    Lee un CSV subido aunque no venga en UTF-8 (Excel en Windows guarda en
+    Windows-1252) y aunque use ';' como separador. Retorna (df, codificación).
+    """
+    datos = archivo.getvalue() if hasattr(archivo, 'getvalue') else archivo.read()
+    for codificacion in ('utf-8-sig', 'cp1252'):
+        try:
+            texto = datos.decode(codificacion)
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        texto, codificacion = datos.decode('latin-1'), 'latin-1'
+    primera = texto.split('\n', 1)[0]
+    separador = ';' if primera.count(';') > primera.count(',') else ','
+    # dtype=str conserva ceros iniciales en NIT e IDs
+    df = pd.read_csv(io.StringIO(texto), dtype=str, sep=separador)
+    df.columns = [reparar_texto(str(c).strip()) for c in df.columns]
+    return df, codificacion
+
+
 def validar_carga_masiva(nombre_hoja: str, df: pd.DataFrame) -> dict:
     """
     Revisa (sin escribir nada) un DataFrame que se quiere AGREGAR a una tabla.
@@ -585,7 +706,9 @@ def validar_carga_masiva(nombre_hoja: str, df: pd.DataFrame) -> dict:
       ids_vacios (n.º de filas sin ID), ids_duplicados_archivo (lista),
       ids_existentes (lista de IDs que ya están en la BD), columnas_ignoradas,
       llave_natural (columna o None), naturales_existentes (valores que ya
-      están en la BD), naturales_duplicados_archivo (repetidos en el archivo).
+      están en la BD), naturales_duplicados_archivo (repetidos en el archivo),
+      textos_danados ({columna: {valor: filas}} con "�" que no se pudo corregir;
+      esas filas se omiten).
     """
     sb = get_supabase_client()
     df = df.copy()
@@ -604,9 +727,26 @@ def validar_carga_masiva(nombre_hoja: str, df: pd.DataFrame) -> dict:
     valid_cols = _get_table_columns(tabla) or set(df.columns)
     columnas_ignoradas = [c for c in df.columns if c not in valid_cols]
 
+    # Acentos: se corrigen los textos dañados y tipo_servicio queda con el nombre oficial
+    columnas_texto = [c for c in df.columns if c in valid_cols
+                      and (df[c].dtype == object or pd.api.types.is_string_dtype(df[c]))]
+    for col in columnas_texto:
+        df[col] = df[col].apply(reparar_texto)
+    if tabla == "servicios" and "tipo_servicio" in df.columns:
+        df["tipo_servicio"] = df["tipo_servicio"].apply(normalizar_tipo_servicio)
+
     df[pk] = df[pk].apply(_id_texto)
     ids_vacios = int((df[pk] == '').sum())
     df = df[df[pk] != '']
+
+    # Filas que siguen con "�" (una letra perdida que no se pudo deducir): se omiten
+    textos_danados = {}
+    danadas = pd.Series(False, index=df.index)
+    for col in columnas_texto:
+        mal = df[col].astype(str).str.contains(_REEMPLAZO, regex=False) & df[col].notna()
+        if mal.any():
+            textos_danados[col] = df.loc[mal, col].value_counts().to_dict()
+            danadas = danadas | mal
 
     dup_mask = df[pk].duplicated(keep=False)
     ids_duplicados_archivo = sorted(df.loc[dup_mask, pk].unique().tolist())
@@ -615,7 +755,7 @@ def validar_carga_masiva(nombre_hoja: str, df: pd.DataFrame) -> dict:
     existentes = {_id_texto(r[pk]) for r in _select_all(sb, tabla, pk)}
     ids_existentes = sorted(set(df[pk]) & existentes)
 
-    omitir = dup_mask | df[pk].isin(existentes)
+    omitir = dup_mask | df[pk].isin(existentes) | danadas
 
     # Validación por dato natural (placa / NIT), igual que el registro manual
     llave_natural = _LLAVES_NATURALES.get(tabla)
@@ -671,6 +811,7 @@ def validar_carga_masiva(nombre_hoja: str, df: pd.DataFrame) -> dict:
         "naturales_duplicados_archivo": naturales_duplicados_archivo,
         "naturales_vacios": naturales_vacios,
         "valores_invalidos": valores_invalidos,
+        "textos_danados": textos_danados,
     }
 
 
