@@ -4396,12 +4396,89 @@ def mi_perfil():
 
             avisar_y_recargar('perfil', "✅ Perfil actualizado con éxito")
 
+def operarios_del_supervisor(df_usuarios):
+    """Operarios (nivel 3) cuyos clientes están todos asignados al supervisor actual."""
+    mis_clientes = {str(c).strip() for c in obtener_clientes_accesibles()}
+    if df_usuarios.empty or not mis_clientes:
+        return df_usuarios.iloc[0:0]
+
+    def a_cargo(fila):
+        try:
+            nivel = int(fila.get('nivel'))
+        except (TypeError, ValueError):
+            return False
+        clientes = {c.strip() for c in limpiar_clientes_asignados(fila.get('clientes_asignados', '')).split(',') if c.strip()}
+        return nivel == 3 and bool(clientes) and clientes <= mis_clientes
+
+    return df_usuarios[df_usuarios.apply(a_cargo, axis=1)]
+
+
+def editar_operarios_supervisor():
+    """Supervisor: cambia usuario, nombre y contraseña de sus operarios (no el nivel ni los clientes)."""
+    st.subheader("Mis operarios")
+    st.caption("Puedes cambiar el nombre de usuario, el nombre completo y la contraseña de los operarios "
+               "de tus clientes. El nivel y los clientes asignados solo los cambia un administrador.")
+    mostrar_aviso('ed_operario')
+
+    df_usuarios = leer_hoja(SHEET_USUARIOS)
+    operarios = operarios_del_supervisor(df_usuarios)
+    if operarios.empty:
+        st.info("No tienes operarios asignados a tus clientes")
+        return
+
+    st.dataframe(operarios.reindex(columns=['id_usuario', 'usuario', 'nombre']),
+                 use_container_width=True, hide_index=True)
+
+    id_sel = st.selectbox(
+        "Seleccionar operario", options=operarios['id_usuario'].tolist(),
+        format_func=lambda i: f"[{i}] {operarios.loc[operarios['id_usuario'] == i, 'nombre'].values[0]}",
+        key="sup_operario_sel")
+    op = operarios[operarios['id_usuario'] == id_sel].iloc[0]
+
+    col1, col2 = st.columns(2)
+    with col1:
+        edit_usuario = st.text_input("Nombre de Usuario", value=op.get('usuario', ''), key=f"sup_op_usuario_{id_sel}")
+        edit_nombre = st.text_input("Nombre Completo", value=op.get('nombre', ''), key=f"sup_op_nombre_{id_sel}")
+    with col2:
+        edit_password = st.text_input("Nueva Contraseña (dejar vacío para mantener)", type="password",
+                                      key=f"sup_op_password_{id_sel}")
+        confirmar = st.text_input("Confirmar Contraseña", type="password", key=f"sup_op_confirmar_{id_sel}")
+
+    if st.button("💾 Guardar Cambios", key="sup_op_guardar", type="primary"):
+        edit_usuario, edit_nombre = edit_usuario.strip(), edit_nombre.strip()
+        if not edit_usuario or not edit_nombre:
+            st.error("El nombre de usuario y el nombre completo no pueden estar vacíos")
+            return
+        if edit_password and edit_password != confirmar:
+            st.error("Las contraseñas no coinciden")
+            return
+        df_todos = leer_hoja_fresco(SHEET_USUARIOS)
+        # Se vuelve a comprobar con datos frescos que siga siendo su operario
+        if id_sel not in operarios_del_supervisor(df_todos)['id_usuario'].tolist():
+            st.error("Este usuario ya no es un operario de tus clientes")
+            return
+        otros = df_todos[df_todos['id_usuario'] != id_sel]
+        if existe_valor(otros, 'usuario', edit_usuario):
+            st.error("Este nombre de usuario ya existe")
+            return
+        cambios = {'usuario': edit_usuario, 'nombre': edit_nombre}
+        if edit_password:
+            cambios['password_hash'] = edit_password
+        actualizar_fila(SHEET_USUARIOS, id_sel, cambios)
+        avisar_y_recargar('ed_operario', f"✅ Operario {edit_usuario} actualizado",
+                          limpiar=[f"sup_op_password_{id_sel}", f"sup_op_confirmar_{id_sel}"])
+
+
 def gestion_usuarios():
-    """Función para gestionar usuarios (solo nivel 1)"""
-    
+    """Gestión de usuarios: administrador (todo) y supervisor (solo sus operarios)"""
+
     st.image("https://elchorroco.wordpress.com/wp-content/uploads/2025/10/megallanta-logo.png", width=200)
     st.header("👥 Gestión de Usuarios")
-    
+
+    if st.session_state.get('nivel') == 2:
+        editar_operarios_supervisor()
+        return
+
     if not verificar_permiso(1):
         return
     
@@ -4668,6 +4745,7 @@ def main():
                 "📊 Reportes y Análisis": "reportes",
                 "📤 Subir / Exportar Datos": "datos",
                 "✏️ Editar/Eliminar Datos": "editar_datos",
+                "👥 Mis Operarios": "usuarios",
                 "🔑 Mi Perfil": "mi_perfil"
             }
         # Nivel 3 (Operario): Llantas, Servicios, Reportes (solo ver, no editar)
@@ -4707,7 +4785,7 @@ def main():
             if st.session_state['nivel'] == 1:
                 st.success("✅ Acceso Total al Sistema")
             elif st.session_state['nivel'] == 2:
-                st.info("✅ Vehículos, Llantas, Servicios (Montaje, Desmontaje, Alineación, Rotación), Aprobar reencauches, Reportes, Subir CSV y Exportar (sus clientes), Editar datos, Mi Perfil\n❌ Clientes, Usuarios")
+                st.info("✅ Vehículos, Llantas, Servicios (Montaje, Desmontaje, Alineación, Rotación), Aprobar reencauches, Reportes, Subir CSV y Exportar (sus clientes), Editar datos, Mis operarios (usuario, nombre y contraseña), Mi Perfil\n❌ Clientes, otros usuarios")
             elif st.session_state['nivel'] == 3:
                 st.warning("✅ Llantas, Servicios (Montaje, Desmontaje, Alineación, Rotación), Reportes, Mi Perfil (solo registrar)\n❌ Vehículos, Clientes, Editar datos")
             elif st.session_state['nivel'] == 4:
