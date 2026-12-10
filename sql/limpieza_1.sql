@@ -25,7 +25,9 @@
 -- Cómo ejecutarlo:
 --   PARTE 1: consultas de revisión, una por una.
 --   PARTE 2: borra las 4 tablas de respaldo (ejecutar completa).
---   PARTE 3: borra vw_servicios_detalle (solo después de revisar P1 y P2).
+--   PARTE 3: borra vw_servicios_detalle y vw_inventario (solo después de
+--            revisar P1 y P2 y confirmar que Power BI no las usa).
+--   fin_vida_util (tabla vacía del diseño original) se mantiene.
 -- =====================================================================
 
 
@@ -99,11 +101,13 @@ commit;
 
 
 -- =====================================================================
--- PARTE 3 · BORRAR vw_servicios_detalle (solo después de revisar)
+-- PARTE 3 · BORRAR vw_servicios_detalle y vw_inventario
+--           (solo después de confirmar que Power BI no las usa)
 -- =====================================================================
--- Sin "cascade": si otra vista depende de ella, Postgres no la borra y
+-- Sin "cascade": si otra vista depende de ellas, Postgres no las borra y
 -- muestra el error (nada se pierde).
 drop view if exists vw_servicios_detalle;
+drop view if exists vw_inventario;
 
 notify pgrst, 'reload schema';
 
