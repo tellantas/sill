@@ -3255,18 +3255,13 @@ def montaje_llantas(embedded=False):
 
     # 5. Profundidad real medida al montar (obligatoria): cada vida arranca con
     # su medición y no con la del catálogo, que cambia según el país de fabricación.
-    st.write("5️⃣ **Profundidades medidas (mm)**")
-    col_p1, col_p2, col_p3 = st.columns(3)
-    with col_p1:
-        profundidad_1 = st.number_input("Profundidad 1 (interna)", min_value=0.0, max_value=30.0,
-                                        value=0.0, step=0.5, key="montaje_prof1")
-    with col_p2:
-        profundidad_2 = st.number_input("Profundidad 2 (centro)", min_value=0.0, max_value=30.0,
-                                        value=0.0, step=0.5, key="montaje_prof2")
-    with col_p3:
-        profundidad_3 = st.number_input("Profundidad 3 (externa)", min_value=0.0, max_value=30.0,
-                                        value=0.0, step=0.5, key="montaje_prof3")
-    falta_profundidad = min(profundidad_1, profundidad_2, profundidad_3) <= 0
+    # Una llanta montada tiene el labrado parejo: se mide una vez y el valor se
+    # guarda en las 3 profundidades del servicio.
+    col_prof, _ = st.columns(2)
+    with col_prof:
+        profundidad = st.number_input("5️⃣ Profundidad medida (mm)", min_value=0.0, max_value=30.0,
+                                      value=0.0, step=0.5, key="montaje_prof")
+    falta_profundidad = profundidad <= 0
 
     # Obtener operarios del cliente
     operarios_disponibles = obtener_operarios_cliente(nit_cliente_vehiculo)
@@ -3288,7 +3283,7 @@ def montaje_llantas(embedded=False):
         elif error_km:
             st.error(f"⚠️ {error_km}")
         elif falta_profundidad:
-            st.error("Debes medir e ingresar las 3 profundidades de la llanta (mayores a 0 mm)")
+            st.error("Debes medir e ingresar la profundidad de la llanta (mayor a 0 mm)")
         else:
             # Todo en la base de datos y en una sola transacción: valida que la
             # llanta siga disponible y la posición libre, actualiza la llanta y
@@ -3300,9 +3295,9 @@ def montaje_llantas(embedded=False):
                     'p_placa': str(placa_vehiculo),
                     'p_posicion': posicion,
                     'p_kilometraje': kilometraje,
-                    'p_profundidad_1': profundidad_1,
-                    'p_profundidad_2': profundidad_2,
-                    'p_profundidad_3': profundidad_3,
+                    'p_profundidad_1': profundidad,
+                    'p_profundidad_2': profundidad,
+                    'p_profundidad_3': profundidad,
                     'p_orden_trabajo': orden_trabajo or '',
                     'p_planilla': planilla or '',
                     'p_operario': operario or '',
@@ -3317,9 +3312,9 @@ def montaje_llantas(embedded=False):
             avisar_y_recargar(
                 'montaje',
                 f"✅ Llanta {id_llanta} montada en el vehículo {placa_vehiculo} - Posición: {posicion} - Km: {kilometraje:,}"
-                f"  \n📏 Profundidades: {profundidad_1:g} / {profundidad_2:g} / {profundidad_3:g} mm"
+                f"  \n📏 Profundidad: {profundidad:g} mm"
                 f"  \n📋 Servicio de montaje registrado: {id_servicio}",
-                limpiar=['montaje_llanta', 'montaje_posicion', 'montaje_prof1', 'montaje_prof2', 'montaje_prof3'])
+                limpiar=['montaje_llanta', 'montaje_posicion', 'montaje_prof'])
 
 LIMITE_LLANTAS_SERVICIO = 200
 

@@ -158,11 +158,11 @@ Debajo del formulario está el **historial de servicios**: elija los filtros y p
 4. Seleccione una llanta disponible.
 5. Digite la posición de montaje.
 6. Registre el kilometraje actual del vehículo.
-7. **Mida y registre las 3 profundidades** de la llanta (interna, centro y externa, en mm). Son obligatorias.
+7. **Mida y registre la profundidad** de la llanta en mm. Es obligatoria; se digita una sola vez y el sistema la guarda en las 3 profundidades del servicio.
 8. Seleccione o escriba el operario.
 9. Seleccione **Montar Llanta**.
 
-No utilice una posición que ya esté ocupada. El kilometraje debe ser mayor que cero. Las profundidades deben ser mayores que 0 y hasta 30 mm: se mide la llanta real, no se copia la profundidad del catálogo (cambia según el país de fabricación).
+No utilice una posición que ya esté ocupada. El kilometraje debe ser mayor que cero. La profundidad debe ser mayor que 0 y hasta 30 mm: se mide la llanta real, no se copia la profundidad del catálogo (cambia según el país de fabricación).
 
 ### Desmontar una llanta
 

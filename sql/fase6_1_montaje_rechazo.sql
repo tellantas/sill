@@ -5,9 +5,11 @@
 -- (la app anterior no envía profundidades y el montaje le fallaría).
 -- Reversión: sql/fase6_1_reversion.sql
 --
--- 1. sill_montar_llanta pide las 3 profundidades (mm, mayores a 0 y
---    hasta 30). Se guardan en el servicio de montaje (_S), así cada vida
---    arranca con su profundidad real medida y no con la del catálogo.
+-- 1. sill_montar_llanta pide la profundidad (mm, mayor a 0 y hasta 30).
+--    La app la mide una vez y la envía en los 3 parámetros (una llanta al
+--    montar tiene el labrado parejo). Se guarda en el servicio de montaje
+--    (_S): cada vida arranca con su profundidad real medida y no con la
+--    del catálogo.
 --
 -- 2. sill_rechazar_reencauche: la planta no aprueba el reencauche y la
 --    llanta pasa a FVU. Guarda un movimiento (_M) 'rechazo_reencauche'
@@ -65,7 +67,7 @@ begin
   end if;
   if coalesce(p_profundidad_1, 0) <= 0 or coalesce(p_profundidad_2, 0) <= 0
      or coalesce(p_profundidad_3, 0) <= 0 then
-    raise exception 'Debes medir e ingresar las 3 profundidades de la llanta';
+    raise exception 'Debes medir e ingresar la profundidad de la llanta';
   end if;
   if greatest(p_profundidad_1, p_profundidad_2, p_profundidad_3) > 30 then
     raise exception 'Las profundidades no pueden ser mayores a 30 mm';

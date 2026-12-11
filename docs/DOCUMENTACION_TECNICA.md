@@ -47,7 +47,7 @@
 
 | Objeto | Función |
 |---|---|
-| `sill_montar_llanta`, `sill_desmontar_llanta`, `sill_rotar_llantas` | Operación completa o nada; validan disponibilidad y posición. El montaje exige las 3 profundidades (> 0 y ≤ 30 mm) y las guarda en el `_S` |
+| `sill_montar_llanta`, `sill_desmontar_llanta`, `sill_rotar_llantas` | Operación completa o nada; validan disponibilidad y posición. El montaje exige la profundidad (> 0 y ≤ 30 mm): la app la pide una vez y la envía en `p_profundidad_1..3`, que se guardan en el `_S` |
 | `sill_rechazar_reencauche` | Llanta `reencauche`/`condicionada_planta` → `FVU` (`estado_reencauche = 'rechazado'`); crea el `_M` `rechazo_reencauche` con el código FVU en `comentario_fvu` |
 | `sill_siguiente_id`, `sill_max_consecutivo` | Consecutivos de IDs respetando el ancho existente |
 | `sill_parse_fecha` | Texto → fecha (usada por `fecha_dt`) |

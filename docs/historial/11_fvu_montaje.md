@@ -17,12 +17,12 @@ Resultado en producción: 1.400 llantas FVU; 1.398 toman el retiro del desmontaj
 
 ## Cambios en la app (fase 6.1)
 1. **Rechazo de reencauche → FVU** (Estado de Llantas › Aprobar Reencauches): antes una llanta rechazada en planta no pasaba realmente a FVU. Ahora se marca, se elige la clasificación FVU y se confirma. La llanta queda `FVU`, `estado_reencauche = 'rechazado'`, sin sumar vida, y queda el movimiento `rechazo_reencauche`.
-2. **Profundidad obligatoria en el montaje**: las 3 profundidades (> 0 y ≤ 30 mm) se piden al montar y se guardan en el servicio `_S`. Así cada vida tiene su profundidad inicial medida y no depende del catálogo, que cambia según el país de fabricación.
+2. **Profundidad obligatoria en el montaje**: se pide una sola profundidad (> 0 y ≤ 30 mm), porque una llanta al montar tiene el labrado parejo; la app la replica en `profundidad_1..3` del servicio `_S`. Así cada vida tiene su profundidad inicial medida y no depende del catálogo, que cambia según el país de fabricación.
 
 ## SQL principal
 ```sql
 -- Montaje: nuevos parámetros (la base también los valida)
-select sill_montar_llanta('ID', 'PLACA', 'POS', 120000, 17.5, 18, 17);
+select sill_montar_llanta('ID', 'PLACA', 'POS', 120000, 17.5, 17.5, 17.5);
 
 -- Rechazo de reencauche
 select sill_rechazar_reencauche('ID', '61H', 'carcasa con separación', 'usuario');
