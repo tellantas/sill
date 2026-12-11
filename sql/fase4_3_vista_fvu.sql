@@ -1,0 +1,245 @@
+-- =====================================================================
+-- FASE 4 · PASO 3: VISTA DE FIN DE VIDA ÚTIL (vw_fvu)
+-- =====================================================================
+-- Una fila por llanta en FVU, con todo lo necesario para el informe:
+--   · llanta (marca, referencia, dimensión) y sus reencauches (marca y
+--     referencia de cada vida)
+--   · retiro: fecha, vehículo, posición, km del vehículo, código y
+--     descripción FVU (catálogo clasificacion_fvu)
+--   · km recorridos en total y por vida (contador km_llanta, fase 3.4)
+--   · profundidades: inicial, final y mm consumidos por vida y en total
+--     (vista vw_profundidades, fase 4.1)
+--   · precios y costo/km por vida y total
+--
+-- De dónde sale cada dato:
+--   llantas            marca, referencia, dimensión, vida_actual, precios,
+--                      costo_km_vida1..4, kilometros_totales, reencauches
+--   catalogo_reencauche marca y referencia del reencauche (id_reencauche1..3);
+--                      si no hay id, se toma del texto reencauche1..3
+--   servicios          km por vida (km_llanta) y el desmontaje a FVU
+--   clasificacion_fvu  descripción y categoría del código FVU
+--   vw_profundidades   profundidades sin duplicados ni valores imposibles
+--   clientes           nombre del cliente
+--
+-- No cambia datos. Ejecutar:
+--   PARTE 1  Diagnóstico (solo lectura, una consulta a la vez)
+--   PARTE 2  Crear la vista (completa)
+--   PARTE 3  Revisión (solo lectura)
+-- Requiere vw_profundidades (fase4_1_profundidades.sql).
+-- =====================================================================
+
+
+-- =====================================================================
+-- PARTE 1 · DIAGNÓSTICO
+-- =====================================================================
+
+-- D1. Llantas en FVU y cuántas tienen el desmontaje a FVU registrado
+select count(*) as llantas_fvu,
+       count(*) filter (where exists (
+         select 1 from servicios s
+          where s.id_llanta = l.id_llanta
+            and s.tipo_servicio = 'desmontaje' and s.nueva_disponibilidad = 'FVU')) as con_desmontaje_fvu,
+       count(*) filter (where coalesce(l.vida_actual, 1) > 1) as reencauchadas
+  from llantas l
+ where l.disponibilidad = 'FVU';
+
+-- D2. Códigos FVU usados en los desmontajes y si existen en el catálogo
+select upper(substring(btrim(s.comentario_fvu) from '^([^ (|]+)')) as codigo,
+       c.descripcion is not null as en_catalogo,
+       count(*) as desmontajes
+  from servicios s
+  left join clasificacion_fvu c
+    on upper(c.codigo) = upper(substring(btrim(s.comentario_fvu) from '^([^ (|]+)'))
+ where s.tipo_servicio = 'desmontaje' and s.nueva_disponibilidad = 'FVU'
+ group by 1, 2
+ order by 3 desc;
+
+-- ============================ fin de la parte 1 ============================
+
+
+-- =====================================================================
+-- PARTE 2 · CREAR LA VISTA (ejecutar completa)
+-- =====================================================================
+begin;
+
+create or replace view vw_fvu as
+with fvu as (
+    -- Llantas en fin de vida útil
+    select l.*
+      from llantas l
+     where l.disponibilidad = 'FVU'
+),
+retiro as (
+    -- Último desmontaje a FVU de cada llanta (el _M y el _S son el mismo evento)
+    select distinct on (s.id_llanta)
+           s.id_llanta, s.fecha, s.fecha_dt, s.placa_vehiculo, s.posicion,
+           s.kilometraje, coalesce(s.vida, 1) as vida, s.comentario_fvu,
+           nullif(btrim(s.observaciones), '') as observaciones,
+           upper(substring(btrim(s.comentario_fvu) from '^([^ (|]+)')) as codigo_fvu,
+           nullif(btrim(substring(s.comentario_fvu from '\(([^)]*)\)')), '') as texto_fvu
+      from servicios s
+      join fvu on fvu.id_llanta = s.id_llanta
+     where s.tipo_servicio = 'desmontaje' and s.nueva_disponibilidad = 'FVU'
+     order by s.id_llanta, s.fecha_dt desc nulls last, s."timestamp" desc nulls last, s.id_servicio desc
+),
+km as (
+    -- Km recorridos en cada vida (igual que el costo/km de la app)
+    select s.id_llanta, coalesce(s.vida, 1) as vida,
+           max(s.km_llanta) - min(s.km_llanta) as km,
+           max(s.km_llanta) as km_llanta_max
+      from servicios s
+      join fvu on fvu.id_llanta = s.id_llanta
+     where s.km_llanta is not null
+     group by 1, 2
+),
+prof as (
+    -- Profundidad inicial y final de cada vida (primera y última medición)
+    select p.id_llanta, p.vida,
+           max(p.profundidad_promedio) filter (where p.numero_medicion = 1) as inicial,
+           max(p.profundidad_promedio) filter (where p.es_ultima_vida)      as final,
+           count(*) as mediciones
+      from vw_profundidades p
+      join fvu on fvu.id_llanta = p.id_llanta
+     group by 1, 2
+),
+reenc as (
+    -- Marca y referencia de cada reencauche: catálogo, o el texto guardado
+    -- ("marca, referencia, dimensión, rin") si no tiene id de catálogo
+    select f.id_llanta, n.vida,
+           coalesce(c.marca, nullif(btrim(split_part(n.texto, ',', 1)), '')) as marca,
+           coalesce(c.referencia, nullif(btrim(split_part(n.texto, ',', 2)), '')) as referencia
+      from fvu f
+     cross join lateral (values (2, f.id_reencauche1, f.reencauche1),
+                                (3, f.id_reencauche2, f.reencauche2),
+                                (4, f.id_reencauche3, f.reencauche3)) as n(vida, id_cat, texto)
+      left join catalogo_reencauche c on c.id = n.id_cat
+)
+select
+    -- Llanta
+    f.id_llanta,
+    f.nit_cliente,
+    cl.nombre_cliente,
+    f.marca_llanta,
+    f.referencia,
+    f.dimension,
+    -- Vidas y reencauches (vida 2 = reencauche 1, etc.)
+    greatest(coalesce(f.vida_actual, 1),
+             coalesce((select max(k.vida) from km k where k.id_llanta = f.id_llanta), 1)) as vidas,
+    r2.marca as reencauche1_marca, r2.referencia as reencauche1_referencia,
+    r3.marca as reencauche2_marca, r3.referencia as reencauche2_referencia,
+    r4.marca as reencauche3_marca, r4.referencia as reencauche3_referencia,
+    -- Retiro
+    rt.fecha      as fecha_fvu,
+    rt.fecha_dt   as fecha_fvu_dt,
+    rt.vida       as vida_retiro,
+    rt.placa_vehiculo as placa_retiro,
+    rt.posicion   as posicion_retiro,
+    rt.kilometraje as km_vehiculo_retiro,
+    rt.codigo_fvu,
+    coalesce(cf.descripcion, rt.texto_fvu) as descripcion_fvu,
+    cf.categoria  as categoria_fvu,
+    rt.observaciones as observaciones_fvu,
+    -- Kilómetros
+    coalesce(nullif(f.kilometros_totales, 0),
+             (select max(k.km_llanta_max) from km k where k.id_llanta = f.id_llanta)) as km_total,
+    k1.km as km_vida1, k2.km as km_vida2, k3.km as km_vida3, k4.km as km_vida4,
+    -- Profundidades (mm, promedio de las 3 medidas)
+    p1.inicial as prof_inicial_vida1, p1.final as prof_final_vida1, p1.inicial - p1.final as mm_consumidos_vida1,
+    p2.inicial as prof_inicial_vida2, p2.final as prof_final_vida2, p2.inicial - p2.final as mm_consumidos_vida2,
+    p3.inicial as prof_inicial_vida3, p3.final as prof_final_vida3, p3.inicial - p3.final as mm_consumidos_vida3,
+    p4.inicial as prof_inicial_vida4, p4.final as prof_final_vida4, p4.inicial - p4.final as mm_consumidos_vida4,
+    (select sum(p.inicial - p.final) from prof p where p.id_llanta = f.id_llanta) as mm_consumidos_total,
+    (select sum(p.mediciones) from prof p where p.id_llanta = f.id_llanta)          as mediciones,
+    -- Precios y costo/km (costo por vida = el que calcula la base, fase 3.4)
+    f.precio_vida1, f.precio_vida2, f.precio_vida3, f.precio_vida4,
+    coalesce(f.precio_vida1, 0) + coalesce(f.precio_vida2, 0)
+      + coalesce(f.precio_vida3, 0) + coalesce(f.precio_vida4, 0) as precio_total,
+    nullif(f.costo_km_vida1, 0) as costo_km_vida1,
+    nullif(f.costo_km_vida2, 0) as costo_km_vida2,
+    nullif(f.costo_km_vida3, 0) as costo_km_vida3,
+    nullif(f.costo_km_vida4, 0) as costo_km_vida4
+from fvu f
+left join clientes cl on cl.nit = f.nit_cliente
+left join retiro rt   on rt.id_llanta = f.id_llanta
+left join clasificacion_fvu cf on upper(cf.codigo) = rt.codigo_fvu
+left join reenc r2 on r2.id_llanta = f.id_llanta and r2.vida = 2
+left join reenc r3 on r3.id_llanta = f.id_llanta and r3.vida = 3
+left join reenc r4 on r4.id_llanta = f.id_llanta and r4.vida = 4
+left join km k1 on k1.id_llanta = f.id_llanta and k1.vida = 1
+left join km k2 on k2.id_llanta = f.id_llanta and k2.vida = 2
+left join km k3 on k3.id_llanta = f.id_llanta and k3.vida = 3
+left join km k4 on k4.id_llanta = f.id_llanta and k4.vida = 4
+left join prof p1 on p1.id_llanta = f.id_llanta and p1.vida = 1
+left join prof p2 on p2.id_llanta = f.id_llanta and p2.vida = 2
+left join prof p3 on p3.id_llanta = f.id_llanta and p3.vida = 3
+left join prof p4 on p4.id_llanta = f.id_llanta and p4.vida = 4;
+
+-- Costo/km total y rendimiento: se agregan en una segunda vista para no
+-- repetir las expresiones de arriba
+create or replace view vw_fvu_informe as
+select v.*,
+       case when v.km_total > 0 and v.precio_total > 0
+            then round(v.precio_total / v.km_total, 2) end as costo_km_total,
+       case when v.km_total >= 1000 and v.mm_consumidos_total > 0
+            then round(v.mm_consumidos_total * 1000 / v.km_total, 4) end as mm_por_1000km_total,
+       case when v.mm_consumidos_total > 0
+            then round(v.km_total / v.mm_consumidos_total, 0) end as km_por_mm_total
+  from vw_fvu v;
+
+comment on view vw_fvu is
+    'Llantas en FVU: reencauches, retiro, km, profundidades y costos por vida. Fase 4 paso 3.';
+comment on view vw_fvu_informe is
+    'vw_fvu + costo/km total y rendimiento (mm por 1.000 km, km por mm). Usar esta en Power BI.';
+
+-- Igual que vw_profundidades: sin acceso por la API pública
+revoke all on vw_fvu, vw_fvu_informe from anon, authenticated;
+do $$
+begin
+  if exists (select 1 from pg_roles where rolname = 'powerbi_lector') then
+    execute 'grant select on vw_fvu, vw_fvu_informe to powerbi_lector';
+  end if;
+end $$;
+
+commit;
+
+-- ============================ fin de la parte 2 ============================
+
+
+-- =====================================================================
+-- PARTE 3 · REVISIÓN (solo lectura)
+-- =====================================================================
+
+-- R1. Resumen general
+select count(*) as llantas_fvu,
+       count(*) filter (where fecha_fvu is null)      as sin_desmontaje_fvu,
+       count(*) filter (where descripcion_fvu is null) as sin_descripcion_fvu,
+       round(avg(km_total))                            as km_promedio,
+       round(avg(vidas), 2)                            as vidas_promedio,
+       round(avg(mm_consumidos_total), 2)              as mm_consumidos_promedio,
+       round(avg(costo_km_total), 2)                   as costo_km_promedio
+  from vw_fvu_informe;
+
+-- R2. Por causa de FVU
+select codigo_fvu, descripcion_fvu, count(*) as llantas,
+       round(avg(km_total)) as km_promedio, round(avg(costo_km_total), 2) as costo_km_promedio
+  from vw_fvu_informe
+ group by 1, 2
+ order by 3 desc;
+
+-- R3. Por marca y referencia de la llanta
+select marca_llanta, referencia, count(*) as llantas,
+       round(avg(km_total)) as km_promedio,
+       round(avg(km_por_mm_total)) as km_por_mm_promedio,
+       round(avg(costo_km_total), 2) as costo_km_promedio
+  from vw_fvu_informe
+ group by 1, 2
+ order by 3 desc;
+
+-- R4. Casos para revisar: mm consumidos negativos en alguna vida
+--     (suele ser un reencauche no registrado) o km total en 0
+select id_llanta, vidas, km_total,
+       mm_consumidos_vida1, mm_consumidos_vida2, mm_consumidos_vida3, mm_consumidos_vida4
+  from vw_fvu_informe
+ where km_total is null or km_total = 0
+    or least(mm_consumidos_vida1, mm_consumidos_vida2, mm_consumidos_vida3, mm_consumidos_vida4) < 0
+ order by id_llanta;
