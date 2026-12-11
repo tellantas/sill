@@ -89,7 +89,9 @@ with fvu as (
 retiro as (
     -- Registro del retiro de cada llanta. Como el historial no siempre marca
     -- el desmontaje a FVU, se toma en este orden de preferencia:
-    --   1. desmontaje con nueva disponibilidad FVU
+    --   1. desmontaje con nueva disponibilidad FVU, o rechazo de reencauche
+    --      en planta (app desde fase6_1; sin placa ni km: salen del último
+    --      desmontaje)
     --   2. el último desmontaje con comentario FVU (así está el historial)
     --   3. el último registro de otro tipo con comentario FVU
     --   4. el último desmontaje de la llanta
@@ -97,7 +99,8 @@ retiro as (
     select distinct on (s.id_llanta)
            s.id_llanta, s.fecha, s.fecha_dt, s.placa_vehiculo, s.posicion,
            s.kilometraje, coalesce(s.vida, 1) as vida,
-           case when s.tipo_servicio = 'desmontaje' and s.nueva_disponibilidad = 'FVU' then 'desmontaje FVU'
+           case when s.tipo_servicio = 'rechazo_reencauche' then 'rechazo de reencauche'
+                when s.tipo_servicio = 'desmontaje' and s.nueva_disponibilidad = 'FVU' then 'desmontaje FVU'
                 when s.tipo_servicio = 'desmontaje' and coalesce(btrim(s.comentario_fvu), '') <> ''
                      then 'desmontaje con comentario FVU'
                 when coalesce(btrim(s.comentario_fvu), '') <> '' then 'otro registro con comentario FVU'
@@ -114,10 +117,12 @@ retiro as (
       from servicios s
       join fvu on fvu.id_llanta = s.id_llanta
      where (s.tipo_servicio = 'desmontaje' and s.nueva_disponibilidad = 'FVU')
+        or s.tipo_servicio = 'rechazo_reencauche'
         or coalesce(btrim(s.comentario_fvu), '') <> ''
         or s.tipo_servicio = 'desmontaje'
      order by s.id_llanta,
-              case when s.tipo_servicio = 'desmontaje' and s.nueva_disponibilidad = 'FVU' then 1
+              case when s.tipo_servicio = 'rechazo_reencauche' then 1
+                   when s.tipo_servicio = 'desmontaje' and s.nueva_disponibilidad = 'FVU' then 1
                    when s.tipo_servicio = 'desmontaje' and coalesce(btrim(s.comentario_fvu), '') <> '' then 2
                    when coalesce(btrim(s.comentario_fvu), '') <> '' then 3
                    else 4 end,
@@ -265,6 +270,7 @@ commit;
 -- R1. Resumen general
 select count(*) as llantas_fvu,
        count(*) filter (where origen_retiro = 'desmontaje FVU')    as con_desmontaje_fvu,
+       count(*) filter (where origen_retiro = 'rechazo de reencauche') as rechazo_reencauche,
        count(*) filter (where origen_retiro = 'desmontaje con comentario FVU')    as desmontaje_con_comentario,
        count(*) filter (where origen_retiro = 'otro registro con comentario FVU') as otro_con_comentario,
        count(*) filter (where origen_retiro = 'último desmontaje') as solo_ultimo_desmontaje,
