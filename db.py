@@ -507,7 +507,7 @@ def _escribir_movimientos(sb: Client, df: pd.DataFrame) -> pd.DataFrame | None:
             return None
 
         # Asegurar que tipo_servicio está en los valores de movimiento
-        tipos_mov = ('montaje', 'desmontaje', 'rotacion', 'aprobacion_reencauche')
+        tipos_mov = ('montaje', 'desmontaje', 'rotacion', 'aprobacion_reencauche', 'rechazo_reencauche')
 
         # Obtener los movimientos existentes en servicios
         existing = _select_all(sb, "servicios", "id_servicio",
@@ -601,7 +601,7 @@ _PALABRAS_CON_TILDE = [
     'después', 'según', 'envía', 'pérdida', 'perforación', 'separación', 'talón',
     'compañía', 'logística', 'bogotá', 'medellín', 'cúcuta', 'ibagué',
 ]
-_TIPOS_MOVIMIENTO = ['montaje', 'desmontaje', 'rotacion', 'aprobacion_reencauche']
+_TIPOS_MOVIMIENTO = ['montaje', 'desmontaje', 'rotacion', 'aprobacion_reencauche', 'rechazo_reencauche']
 _TIPOS_SERVICIO = ['Inspección', 'Regrabación', 'Reparación', 'Balanceo', 'Despinche', 'Torqueo']
 
 

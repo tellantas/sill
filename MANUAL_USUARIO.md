@@ -2,7 +2,7 @@
 
 ## Sistema Integrado de Llantas (SILL)
 
-**Versión:** 1.1  
+**Versión:** 1.2  
 **Fecha:** diciembre de 2026  
 **Dirigido a:** administradores, supervisores, operarios y administradores de cliente
 
@@ -116,6 +116,7 @@ Ingrese a **Estado de Llantas** y utilice las siguientes pestañas:
 
 - **Ver Todas:** filtre por cliente, frente o disponibilidad y pulse **Buscar**. Esta es la consulta de inventario de llantas.
 - **Aprobar Reencauches:** seleccione las llantas autorizadas, elija marca, referencia, dimensión y rin del **catálogo de reencauche** e ingrese el precio.
+  - **Rechazar (la planta no aprueba el reencauche):** marque las llantas, abra **Rechazar seleccionadas → FVU**, elija la **clasificación FVU**, escriba observaciones si hace falta, marque la confirmación y pulse **Rechazar y enviar a FVU**. La llanta queda en **FVU** sin sumar vida y entra al informe de fin de vida útil.
 - **Análisis de Costos:** consulte y recalcule el costo por kilómetro de una llanta.
 - **Asignación de Precios:** registre o actualice los precios por vida de la llanta.
   - **Asignación masiva:** filtre por cliente, marca, referencia, dimensión, vida actual o disponibilidad; elija la vida y el precio; marque las llantas (o use **Seleccionar las llantas filtradas**) y pulse **Aplicar a seleccionadas**.
@@ -157,10 +158,11 @@ Debajo del formulario está el **historial de servicios**: elija los filtros y p
 4. Seleccione una llanta disponible.
 5. Digite la posición de montaje.
 6. Registre el kilometraje actual del vehículo.
-7. Seleccione o escriba el operario.
-8. Seleccione **Montar Llanta**.
+7. **Mida y registre la profundidad** de la llanta en mm. Es obligatoria; se digita una sola vez y el sistema la guarda en las 3 profundidades del servicio.
+8. Seleccione o escriba el operario.
+9. Seleccione **Montar Llanta**.
 
-No utilice una posición que ya esté ocupada. El kilometraje debe ser mayor que cero.
+No utilice una posición que ya esté ocupada. El kilometraje debe ser mayor que cero. La profundidad debe ser mayor que 0 y hasta 30 mm: se mide la llanta real, no se copia la profundidad del catálogo (cambia según el país de fabricación).
 
 ### Desmontar una llanta
 
@@ -220,7 +222,7 @@ Los usuarios autorizados pueden ingresar a **Editar/Eliminar Datos** y seleccion
 - **Rotaciones**
 - **Alineaciones**
 - **Clientes**
-- **Movimientos** (montajes, desmontajes y aprobaciones de reencauche)
+- **Movimientos** (montajes, desmontajes, aprobaciones y rechazos de reencauche)
 
 Elija los filtros, pulse **Buscar**, seleccione el registro, modifique los campos necesarios y pulse **Guardar Cambios**. Para eliminarlo, pulse **Eliminar** y confirme la operación cuando el sistema lo solicite.
 
@@ -261,7 +263,7 @@ La carga **solo agrega**: nunca modifica ni borra los datos existentes. Se omite
 **Codificación y tildes:**
 - Se aceptan archivos guardados desde Excel ("CSV" o "CSV UTF-8") con separador coma o punto y coma.
 - Las palabras dañadas conocidas se corrigen solas (por ejemplo, "S�" → "Sí").
-- En `tipo_servicio` se usan los nombres oficiales: los servicios con tilde (Inspección, Regrabación…) y los movimientos sin tilde (`montaje`, `desmontaje`, `rotacion`, `aprobacion_reencauche`).
+- En `tipo_servicio` se usan los nombres oficiales: los servicios con tilde (Inspección, Regrabación…) y los movimientos sin tilde (`montaje`, `desmontaje`, `rotacion`, `aprobacion_reencauche`, `rechazo_reencauche`).
 - Las filas con letras dañadas (�) que no se pueden corregir se omiten con aviso. Corrija el archivo y guárdelo como **CSV UTF-8**.
 
 El archivo debe incluir la columna de ID de la tabla (`id_cliente`, `id_vehiculo`, `id_llanta`, `id_servicio` o `id_movimiento`). Utilice **Cancelar** si la estructura o la información no son correctas.

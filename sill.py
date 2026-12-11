@@ -25,7 +25,7 @@ SHEET_ALINEACIONES = "alineaciones"
 SECCION_DESMONTAJE = "🔽 Desmontaje"
 
 # Tipos de registro de la tabla servicios que corresponden a movimientos
-TIPOS_MOVIMIENTO = ['montaje', 'desmontaje', 'rotacion', 'aprobacion_reencauche']
+TIPOS_MOVIMIENTO = ['montaje', 'desmontaje', 'rotacion', 'aprobacion_reencauche', 'rechazo_reencauche']
 
 # Configuración de la página con colores personalizados
 st.set_page_config(page_title="Sistema Integrado de Llantas", layout="wide", initial_sidebar_state="expanded")
@@ -1852,7 +1852,7 @@ def eliminar_corregir_datos():
 
                 with col1:
                     # Tipo de movimiento
-                    tipos_mov = ['montaje', 'desmontaje', 'aprobacion_reencauche', 'otro']
+                    tipos_mov = ['montaje', 'desmontaje', 'aprobacion_reencauche', 'rechazo_reencauche', 'otro']
                     tipo_actual = movimiento.get('tipo', 'otro')
                     tipo_idx = tipos_mov.index(tipo_actual) if tipo_actual in tipos_mov else tipos_mov.index('otro')
                     nuevo_tipo = st.selectbox("Tipo", options=tipos_mov, index=tipo_idx, key=f"edit_tipo_mov_{id_mov_editar}")
@@ -2193,6 +2193,53 @@ def ver_llantas_disponibles():
                             aprobadas += 1
 
                         avisar_y_recargar('aprob_reencauche', f"✅ {aprobadas} llantas aprobadas - Reencauche: {texto_reencauche(reenc_sel)}, Precio: ${precio_reencauche:,.0f}")
+
+                # Rechazo: la planta no aprueba el reencauche y la llanta pasa a FVU
+                # (con su clasificación, igual que un desmontaje a FVU)
+                with st.expander("❌ Rechazar seleccionadas (la planta no aprueba el reencauche → FVU)"):
+                    st.caption("Las llantas marcadas arriba quedan en **FVU** (fin de vida útil) con la "
+                               "clasificación elegida. No se suma vida ni se registra precio de reencauche.")
+                    try:
+                        df_fvu_rech = cargar_clasificacion_fvu()
+                    except Exception as error:
+                        st.error(f"No se pudo leer la clasificación FVU en Supabase: {error}")
+                        df_fvu_rech = pd.DataFrame()
+                    codigo_rechazo = selector_fvu(df_fvu_rech, "rech_reenc_fvu")
+                    obs_rechazo = st.text_input("📝 Observaciones (opcional)", key="rech_reenc_obs",
+                                                placeholder="Ej: carcasa con separación de capas")
+                    confirmar_rechazo = st.checkbox(
+                        f"Confirmo que la planta rechazó {len(llantas_seleccionadas)} llanta(s) y pasan a FVU",
+                        key="rech_reenc_confirmar")
+                    rechazar_btn = st.button("❌ Rechazar y enviar a FVU", key="rech_reenc_btn",
+                                             disabled=len(llantas_seleccionadas) == 0)
+
+                if rechazar_btn:
+                    if not codigo_rechazo:
+                        st.error("⚠️ Debes elegir la clasificación del FVU")
+                    elif not confirmar_rechazo:
+                        st.error("⚠️ Marca la confirmación del rechazo")
+                    else:
+                        rechazadas = []
+                        for id_llanta in llantas_seleccionadas:
+                            try:
+                                llamar_funcion('sill_rechazar_reencauche', {
+                                    'p_id_llanta': str(id_llanta),
+                                    'p_codigo_fvu': str(codigo_rechazo),
+                                    'p_observaciones': obs_rechazo.strip(),
+                                    'p_usuario': st.session_state.get('usuario', 'sistema'),
+                                    'p_fecha': datetime.now().date().isoformat(),
+                                })
+                                rechazadas.append(str(id_llanta))
+                            except ErrorOperacion as e:
+                                st.error(f"❌ No se pudo rechazar la llanta {id_llanta}: {e}")
+                                if rechazadas:
+                                    st.warning(f"Sí quedaron en FVU: {', '.join(rechazadas)}")
+                                st.stop()
+                        avisar_y_recargar('aprob_reencauche',
+                                          f"❌ {len(rechazadas)} llanta(s) rechazada(s) en planta y enviada(s) a FVU "
+                                          f"(código {codigo_rechazo}): {', '.join(rechazadas)}",
+                                          limpiar=['rech_reenc_obs', 'rech_reenc_confirmar']
+                                                  + [f"sel_{i}" for i in rechazadas])
             else:
                 st.info("✨ No hay llantas pendientes de aprobación de reencauche")
     
@@ -3206,6 +3253,16 @@ def montaje_llantas(embedded=False):
     if posicion_ocupada:
         st.error(f"⚠️ La posición **{posicion_normalizada}** ya está ocupada por la llanta **{posiciones_ocupadas[posicion_normalizada]}**. Desmonta esa llanta primero o elige otra posición.")
 
+    # 5. Profundidad real medida al montar (obligatoria): cada vida arranca con
+    # su medición y no con la del catálogo, que cambia según el país de fabricación.
+    # Una llanta montada tiene el labrado parejo: se mide una vez y el valor se
+    # guarda en las 3 profundidades del servicio.
+    col_prof, _ = st.columns(2)
+    with col_prof:
+        profundidad = st.number_input("5️⃣ Profundidad medida (mm)", min_value=0.0, max_value=30.0,
+                                      value=0.0, step=0.5, key="montaje_prof")
+    falta_profundidad = profundidad <= 0
+
     # Obtener operarios del cliente
     operarios_disponibles = obtener_operarios_cliente(nit_cliente_vehiculo)
 
@@ -3225,6 +3282,8 @@ def montaje_llantas(embedded=False):
             st.error("Debes ingresar el kilometraje actual del vehículo")
         elif error_km:
             st.error(f"⚠️ {error_km}")
+        elif falta_profundidad:
+            st.error("Debes medir e ingresar la profundidad de la llanta (mayor a 0 mm)")
         else:
             # Todo en la base de datos y en una sola transacción: valida que la
             # llanta siga disponible y la posición libre, actualiza la llanta y
@@ -3236,6 +3295,9 @@ def montaje_llantas(embedded=False):
                     'p_placa': str(placa_vehiculo),
                     'p_posicion': posicion,
                     'p_kilometraje': kilometraje,
+                    'p_profundidad_1': profundidad,
+                    'p_profundidad_2': profundidad,
+                    'p_profundidad_3': profundidad,
                     'p_orden_trabajo': orden_trabajo or '',
                     'p_planilla': planilla or '',
                     'p_operario': operario or '',
@@ -3250,8 +3312,9 @@ def montaje_llantas(embedded=False):
             avisar_y_recargar(
                 'montaje',
                 f"✅ Llanta {id_llanta} montada en el vehículo {placa_vehiculo} - Posición: {posicion} - Km: {kilometraje:,}"
+                f"  \n📏 Profundidad: {profundidad:g} mm"
                 f"  \n📋 Servicio de montaje registrado: {id_servicio}",
-                limpiar=['montaje_llanta', 'montaje_posicion'])
+                limpiar=['montaje_llanta', 'montaje_posicion', 'montaje_prof'])
 
 LIMITE_LLANTAS_SERVICIO = 200
 
