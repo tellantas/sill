@@ -5,7 +5,9 @@
 --   · llanta (marca, referencia, dimensión) y sus reencauches (marca y
 --     referencia de cada vida)
 --   · retiro: fecha, vehículo, posición, km del vehículo, código y
---     descripción FVU (catálogo clasificacion_fvu)
+--     descripción FVU (catálogo clasificacion_fvu; si el código no está en
+--     el catálogo, el texto entre paréntesis del comentario). La columna
+--     origen_retiro dice de qué registro salió (ver la CTE "retiro").
 --   · km recorridos en total y por vida (contador km_llanta, fase 3.4)
 --   · profundidades: inicial, final y mm consumidos por vida y en total
 --     (vista vw_profundidades, fase 4.1)
@@ -54,6 +56,17 @@ select upper(substring(btrim(s.comentario_fvu) from '^([^ (|]+)')) as codigo,
  group by 1, 2
  order by 3 desc;
 
+-- D3. Dónde está la información de retiro de las llantas en FVU
+--     (registros con comentario FVU, por tipo de servicio y disponibilidad)
+select s.tipo_servicio, nullif(s.nueva_disponibilidad, '') as nueva_disponibilidad,
+       count(*) as registros, count(distinct s.id_llanta) as llantas
+  from servicios s
+  join llantas l on l.id_llanta = s.id_llanta and l.disponibilidad = 'FVU'
+ where coalesce(btrim(s.comentario_fvu), '') <> ''
+    or s.nueva_disponibilidad = 'FVU'
+ group by 1, 2
+ order by 3 desc;
+
 -- ============================ fin de la parte 1 ============================
 
 
@@ -61,6 +74,10 @@ select upper(substring(btrim(s.comentario_fvu) from '^([^ (|]+)')) as codigo,
 -- PARTE 2 · CREAR LA VISTA (ejecutar completa)
 -- =====================================================================
 begin;
+
+-- Si ya existían (versión anterior de este script), se recrean
+drop view if exists vw_fvu_informe;
+drop view if exists vw_fvu;
 
 create or replace view vw_fvu as
 with fvu as (
@@ -70,16 +87,46 @@ with fvu as (
      where l.disponibilidad = 'FVU'
 ),
 retiro as (
-    -- Último desmontaje a FVU de cada llanta (el _M y el _S son el mismo evento)
+    -- Registro del retiro de cada llanta. Como el historial no siempre marca
+    -- el desmontaje a FVU, se toma en este orden de preferencia:
+    --   1. desmontaje con nueva disponibilidad FVU
+    --   2. el último registro con comentario FVU (datos históricos)
+    --   3. el último desmontaje de la llanta
+    -- (el _M y el _S de un mismo evento traen lo mismo)
     select distinct on (s.id_llanta)
            s.id_llanta, s.fecha, s.fecha_dt, s.placa_vehiculo, s.posicion,
-           s.kilometraje, coalesce(s.vida, 1) as vida, s.comentario_fvu,
-           nullif(btrim(s.observaciones), '') as observaciones,
-           upper(substring(btrim(s.comentario_fvu) from '^([^ (|]+)')) as codigo_fvu,
-           nullif(btrim(substring(s.comentario_fvu from '\(([^)]*)\)')), '') as texto_fvu
+           s.kilometraje, coalesce(s.vida, 1) as vida,
+           case when s.tipo_servicio = 'desmontaje' and s.nueva_disponibilidad = 'FVU' then 'desmontaje FVU'
+                when coalesce(btrim(s.comentario_fvu), '') <> '' then 'comentario FVU'
+                else 'último desmontaje' end as origen_retiro,
+           -- Código: primera palabra de 2 a 4 letras/números con al menos un número
+           -- ("61H (INFILTRACIÓN DE AIRE) | Obs: …" → 61H; "C01" → C01)
+           case when substring(btrim(s.comentario_fvu) from '^([A-Za-z0-9]{2,4})(?=[[:space:](|]|$)') ~ '[0-9]'
+                then upper(substring(btrim(s.comentario_fvu) from '^([A-Za-z0-9]{2,4})(?=[[:space:](|]|$)')) end
+             as codigo_fvu,
+           nullif(btrim(substring(s.comentario_fvu from '\(([^)]*)\)')), '') as texto_fvu,
+           nullif(concat_ws(' | ',
+                    nullif(btrim(substring(s.comentario_fvu from '[Oo]bs:[[:space:]]*(.*)$')), ''),
+                    nullif(btrim(s.observaciones), '')), '') as observaciones
       from servicios s
       join fvu on fvu.id_llanta = s.id_llanta
-     where s.tipo_servicio = 'desmontaje' and s.nueva_disponibilidad = 'FVU'
+     where (s.tipo_servicio = 'desmontaje' and s.nueva_disponibilidad = 'FVU')
+        or coalesce(btrim(s.comentario_fvu), '') <> ''
+        or s.tipo_servicio = 'desmontaje'
+     order by s.id_llanta,
+              case when s.tipo_servicio = 'desmontaje' and s.nueva_disponibilidad = 'FVU' then 1
+                   when coalesce(btrim(s.comentario_fvu), '') <> '' then 2
+                   else 3 end,
+              s.fecha_dt desc nulls last, s."timestamp" desc nulls last, s.id_servicio desc
+),
+ultimo_desmontaje as (
+    -- Vehículo, posición y km del último desmontaje (cuando el registro del
+    -- retiro no los tiene, p. ej. un reencauche rechazado en planta)
+    select distinct on (s.id_llanta)
+           s.id_llanta, s.placa_vehiculo, s.posicion, s.kilometraje
+      from servicios s
+      join fvu on fvu.id_llanta = s.id_llanta
+     where s.tipo_servicio = 'desmontaje' and coalesce(s.placa_vehiculo, '') <> ''
      order by s.id_llanta, s.fecha_dt desc nulls last, s."timestamp" desc nulls last, s.id_servicio desc
 ),
 km as (
@@ -129,12 +176,13 @@ select
     r3.marca as reencauche2_marca, r3.referencia as reencauche2_referencia,
     r4.marca as reencauche3_marca, r4.referencia as reencauche3_referencia,
     -- Retiro
+    rt.origen_retiro,
     rt.fecha      as fecha_fvu,
     rt.fecha_dt   as fecha_fvu_dt,
     rt.vida       as vida_retiro,
-    rt.placa_vehiculo as placa_retiro,
-    rt.posicion   as posicion_retiro,
-    rt.kilometraje as km_vehiculo_retiro,
+    coalesce(nullif(rt.placa_vehiculo, ''), ud.placa_vehiculo) as placa_retiro,
+    coalesce(nullif(rt.posicion, ''), ud.posicion)             as posicion_retiro,
+    coalesce(nullif(rt.kilometraje, 0), ud.kilometraje)        as km_vehiculo_retiro,
     rt.codigo_fvu,
     coalesce(cf.descripcion, rt.texto_fvu) as descripcion_fvu,
     cf.categoria  as categoria_fvu,
@@ -161,6 +209,7 @@ select
 from fvu f
 left join clientes cl on cl.nit = f.nit_cliente
 left join retiro rt   on rt.id_llanta = f.id_llanta
+left join ultimo_desmontaje ud on ud.id_llanta = f.id_llanta
 left join clasificacion_fvu cf on upper(cf.codigo) = rt.codigo_fvu
 left join reenc r2 on r2.id_llanta = f.id_llanta and r2.vida = 2
 left join reenc r3 on r3.id_llanta = f.id_llanta and r3.vida = 3
@@ -211,7 +260,10 @@ commit;
 
 -- R1. Resumen general
 select count(*) as llantas_fvu,
-       count(*) filter (where fecha_fvu is null)      as sin_desmontaje_fvu,
+       count(*) filter (where origen_retiro = 'desmontaje FVU')    as con_desmontaje_fvu,
+       count(*) filter (where origen_retiro = 'comentario FVU')    as con_comentario_fvu,
+       count(*) filter (where origen_retiro = 'último desmontaje') as solo_ultimo_desmontaje,
+       count(*) filter (where origen_retiro is null)               as sin_registro_retiro,
        count(*) filter (where descripcion_fvu is null) as sin_descripcion_fvu,
        round(avg(km_total))                            as km_promedio,
        round(avg(vidas), 2)                            as vidas_promedio,
