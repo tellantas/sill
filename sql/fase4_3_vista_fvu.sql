@@ -75,11 +75,13 @@ select s.tipo_servicio, nullif(s.nueva_disponibilidad, '') as nueva_disponibilid
 -- =====================================================================
 begin;
 
--- Si ya existían (versión anterior de este script), se recrean
+-- Si ya existían (versión anterior de este script), se recrean.
+-- vw_fvu_informe ya no se usa: sus columnas quedaron en vw_fvu.
 drop view if exists vw_fvu_informe;
 drop view if exists vw_fvu;
 
 create or replace view vw_fvu as
+with base as (
 with fvu as (
     -- Llantas en fin de vida útil
     select l.*
@@ -232,31 +234,27 @@ left join km k4 on k4.id_llanta = f.id_llanta and k4.vida = 4
 left join prof p1 on p1.id_llanta = f.id_llanta and p1.vida = 1
 left join prof p2 on p2.id_llanta = f.id_llanta and p2.vida = 2
 left join prof p3 on p3.id_llanta = f.id_llanta and p3.vida = 3
-left join prof p4 on p4.id_llanta = f.id_llanta and p4.vida = 4;
-
--- Costo/km total y rendimiento: se agregan en una segunda vista para no
--- repetir las expresiones de arriba
-create or replace view vw_fvu_informe as
-select v.*,
-       case when v.km_total > 0 and v.precio_total > 0
-            then round(v.precio_total / v.km_total, 2) end as costo_km_total,
-       case when v.km_total >= 1000 and v.mm_consumidos_total > 0
-            then round(v.mm_consumidos_total * 1000 / v.km_total, 4) end as mm_por_1000km_total,
-       case when v.mm_consumidos_total > 0
-            then round(v.km_total / v.mm_consumidos_total, 0) end as km_por_mm_total
-  from vw_fvu v;
+left join prof p4 on p4.id_llanta = f.id_llanta and p4.vida = 4
+)
+-- Costo/km total y rendimiento, calculados sobre las columnas de arriba
+select b.*,
+       case when b.km_total > 0 and b.precio_total > 0
+            then round(b.precio_total / b.km_total, 2) end as costo_km_total,
+       case when b.km_total >= 1000 and b.mm_consumidos_total > 0
+            then round(b.mm_consumidos_total * 1000 / b.km_total, 4) end as mm_por_1000km_total,
+       case when b.mm_consumidos_total > 0
+            then round(b.km_total / b.mm_consumidos_total, 0) end as km_por_mm_total
+  from base b;
 
 comment on view vw_fvu is
-    'Llantas en FVU: reencauches, retiro, km, profundidades y costos por vida. Fase 4 paso 3.';
-comment on view vw_fvu_informe is
-    'vw_fvu + costo/km total y rendimiento (mm por 1.000 km, km por mm). Usar esta en Power BI.';
+    'Llantas en FVU: reencauches, retiro, km, profundidades, costos por vida, costo/km total y rendimiento. Fase 4 paso 3. Usar esta en Power BI.';
 
 -- Igual que vw_profundidades: sin acceso por la API pública
-revoke all on vw_fvu, vw_fvu_informe from anon, authenticated;
+revoke all on vw_fvu from anon, authenticated;
 do $$
 begin
   if exists (select 1 from pg_roles where rolname = 'powerbi_lector') then
-    execute 'grant select on vw_fvu, vw_fvu_informe to powerbi_lector';
+    execute 'grant select on vw_fvu to powerbi_lector';
   end if;
 end $$;
 
@@ -282,12 +280,12 @@ select count(*) as llantas_fvu,
        round(avg(vidas), 2)                            as vidas_promedio,
        round(avg(mm_consumidos_total), 2)              as mm_consumidos_promedio,
        round(avg(costo_km_total), 2)                   as costo_km_promedio
-  from vw_fvu_informe;
+  from vw_fvu;
 
 -- R2. Por causa de FVU
 select codigo_fvu, descripcion_fvu, count(*) as llantas,
        round(avg(km_total)) as km_promedio, round(avg(costo_km_total), 2) as costo_km_promedio
-  from vw_fvu_informe
+  from vw_fvu
  group by 1, 2
  order by 3 desc;
 
@@ -296,7 +294,7 @@ select marca_llanta, referencia, count(*) as llantas,
        round(avg(km_total)) as km_promedio,
        round(avg(km_por_mm_total)) as km_por_mm_promedio,
        round(avg(costo_km_total), 2) as costo_km_promedio
-  from vw_fvu_informe
+  from vw_fvu
  group by 1, 2
  order by 3 desc;
 
@@ -308,7 +306,7 @@ select id_llanta, vidas, km_total,
        prof_inicial_vida2 - prof_final_vida2 as diferencia_vida2,
        prof_inicial_vida3 - prof_final_vida3 as diferencia_vida3,
        prof_inicial_vida4 - prof_final_vida4 as diferencia_vida4
-  from vw_fvu_informe
+  from vw_fvu
  where km_total is null or km_total = 0
     or least(prof_inicial_vida1 - prof_final_vida1, prof_inicial_vida2 - prof_final_vida2,
              prof_inicial_vida3 - prof_final_vida3, prof_inicial_vida4 - prof_final_vida4) < 0

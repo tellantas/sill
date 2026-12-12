@@ -30,7 +30,7 @@
 | `vw_movimientos` | Movimientos sin duplicar (todos los `_M` + los `_S` sin gemelo). Columnas renombradas: `id_movimiento`, `tipo`, `usuario` |
 | `vw_ultimo_movimiento_llanta` | Último movimiento y estado resultante de cada llanta |
 | `vw_profundidades` | Historial de profundidades por medición (Power BI) |
-| `vw_fvu`, `vw_fvu_informe` | Informe de fin de vida útil: retiro, causa FVU, km, profundidades y costos por vida (Power BI) |
+| `vw_fvu` | Informe de fin de vida útil: retiro, causa FVU, km, profundidades, costos por vida, costo/km total y rendimiento (Power BI). No la usa la app |
 | `vw_inventario`, `vw_servicios_detalle` | Vistas de informes (Power BI); no las usa la app |
 
 **Columnas calculadas por la base** (la app no las escribe):

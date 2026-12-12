@@ -6,13 +6,13 @@
 ## Objetivo
 Tener un informe de fin de vida útil (FVU) por llanta, y que la app registre los dos datos que el informe necesita: la causa del FVU cuando la planta rechaza un reencauche y la profundidad real con la que arranca cada vida.
 
-## Vista `vw_fvu` / `vw_fvu_informe` (una fila por llanta en FVU)
+## Vista `vw_fvu` (una fila por llanta en FVU)
 - Marca y referencia de la llanta y de cada reencauche (del catálogo, o del texto guardado).
 - Registro de retiro, en este orden: rechazo de reencauche o desmontaje a FVU → desmontaje con comentario FVU → otro registro con comentario → último desmontaje. Placa, posición y km salen del último desmontaje cuando el retiro no los tiene.
 - Código FVU, descripción y categoría (de `clasificacion_fvu`), y observaciones.
 - km total y por vida (contador `km_llanta`), profundidad inicial/final y mm consumidos por vida, precios y costo/km por vida.
 - Si la profundidad final de una vida es mayor que la inicial, los mm consumidos quedan en **0**. En producción fueron 38 llantas: la mayoría por diferencias de medición (≤ 3 mm). Seis tienen saltos grandes (posible reencauche sin registrar) y se enviaron al equipo para buscar las planillas (consulta R5).
-- `vw_fvu_informe` agrega costo/km total, mm por 1.000 km y km por mm.
+- Costo/km total, mm por 1.000 km y km por mm. (Estaban en una segunda vista, `vw_fvu_informe`, que se eliminó porque no la usaba nada: sus columnas quedaron en `vw_fvu`.)
 
 Resultado en producción: 1.400 llantas FVU; 1.398 toman el retiro del desmontaje con comentario. Los códigos FVU aún no están homologados; la vista toma la descripción del catálogo cuando exista.
 
