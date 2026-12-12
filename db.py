@@ -4,6 +4,7 @@ Reemplaza la conexión a Google Sheets manteniendo la misma interfaz:
   leer_hoja(nombre) → pd.DataFrame
   escribir_hoja(nombre, df) → pd.DataFrame | None
 """
+import bisect
 import io
 import os
 import re
@@ -698,6 +699,125 @@ def leer_csv_subido(archivo):
     return df, codificacion
 
 
+# ─────────────────────────────────────────────────────────────
+# Regla de km del vehículo en la carga masiva (sql/fase3_4_regla_km.sql)
+# ─────────────────────────────────────────────────────────────
+# La base no deja guardar un registro con un km menor que el del último día
+# registrado del vehículo (hasta la fecha del registro). Un archivo con el
+# mismo día y dos km, o con un km que baja, hacía fallar toda la carga.
+# Aquí se revisa ANTES de guardar: se conservan, por vehículo, la mayor
+# cantidad de filas con km que no baja (en orden de fecha y km) y que
+# respetan lo que ya está en la base; las demás se omiten y se informan.
+
+def _fecha_texto(valor):
+    """Igual que sill_parse_fecha: dd/mm/aaaa o aaaa-mm-dd; None si no se entiende."""
+    v = '' if valor is None or (isinstance(valor, float) and pd.isna(valor)) else str(valor).strip()
+    m = re.match(r'^(\d{1,2})/(\d{1,2})/(\d{4})$', v)
+    try:
+        if m:
+            return pd.Timestamp(int(m.group(3)), int(m.group(2)), int(m.group(1))).date()
+        m = re.match(r'^(\d{4})-(\d{1,2})-(\d{1,2})', v)
+        if m:
+            return pd.Timestamp(int(m.group(1)), int(m.group(2)), int(m.group(3))).date()
+    except ValueError:
+        return None
+    return None
+
+
+def _km_en_base(sb, placas) -> dict:
+    """{placa: {fecha: km máximo del día}} con servicios y alineaciones guardados."""
+    historial = {}
+    placas = sorted(placas)
+    for i in range(0, len(placas), 100):
+        grupo = placas[i:i + 100]
+        for tabla in ("servicios", "alineaciones"):
+            filas = _select_all(sb, tabla, "placa_vehiculo,fecha_dt,kilometraje",
+                                filtro=lambda q, g=grupo: q.in_("placa_vehiculo", g).gt("kilometraje", 0))
+            for f in filas:
+                if not f.get("fecha_dt"):
+                    continue
+                fecha = pd.Timestamp(f["fecha_dt"]).date()
+                km = float(f["kilometraje"])
+                dias = historial.setdefault(f["placa_vehiculo"], {})
+                dias[fecha] = max(km, dias.get(fecha, 0.0))
+    return historial
+
+
+def _mas_larga_sin_bajar(valores) -> set:
+    """Posiciones de la subsecuencia más larga que no baja (desempata por la primera)."""
+    colas, idx_colas, previo = [], [], [None] * len(valores)
+    for i, v in enumerate(valores):
+        j = bisect.bisect_right(colas, v)
+        previo[i] = idx_colas[j - 1] if j > 0 else None
+        if j == len(colas):
+            colas.append(v)
+            idx_colas.append(i)
+        else:
+            colas[j] = v
+            idx_colas[j] = i
+    resultado, i = set(), (idx_colas[-1] if idx_colas else None)
+    while i is not None:
+        resultado.add(i)
+        i = previo[i]
+    return resultado
+
+
+def revisar_km_carga(df: pd.DataFrame, sb=None):
+    """
+    Revisa la regla de km del vehículo en filas de servicios por agregar.
+    Retorna (omitir: Series bool con el índice de df, detalle: DataFrame con
+    las filas omitidas y el motivo, orden: Series con la llave para insertar
+    en orden de fecha y km).
+    """
+    omitir = pd.Series(False, index=df.index)
+    orden = pd.Series([(0, 0)] * len(df), index=df.index, dtype=object)
+    vacio = pd.DataFrame(columns=["id_servicio", "placa_vehiculo", "fecha", "kilometraje", "motivo"])
+    if df.empty or "placa_vehiculo" not in df.columns or "kilometraje" not in df.columns:
+        return omitir, vacio, orden
+    sb = sb or get_supabase_client()
+    placa = df["placa_vehiculo"].apply(lambda x: _id_texto(x).upper())
+    km = pd.to_numeric(df["kilometraje"], errors="coerce").fillna(0)
+    fecha = df["fecha"].apply(_fecha_texto) if "fecha" in df.columns else pd.Series(None, index=df.index)
+    orden = pd.Series([(f.toordinal() if f else 0, k) for f, k in zip(fecha, km)], index=df.index)
+    revisar = (placa != "") & (km > 0) & fecha.notna()
+    if not revisar.any():
+        return omitir, vacio, orden
+
+    base = _km_en_base(sb, set(placa[revisar]))
+    motivos = {}
+    for p, filas in df[revisar].groupby(placa[revisar]):
+        dias_base = base.get(p, {})
+        fechas_base = sorted(dias_base)
+        cand = sorted(filas.index, key=lambda i: (fecha[i], km[i]))
+        validas = []
+        for i in cand:
+            j = bisect.bisect_right(fechas_base, fecha[i])
+            if j:
+                f_ant = fechas_base[j - 1]
+                if km[i] < dias_base[f_ant]:
+                    motivos[i] = (f"El vehículo ya iba en {dias_base[f_ant]:,.0f} km el "
+                                  f"{f_ant:%d/%m/%Y} (dato guardado en el sistema)").replace(",", ".")
+                    continue
+            validas.append(i)
+        quedan = _mas_larga_sin_bajar([km[i] for i in validas])
+        for pos, i in enumerate(validas):
+            if pos not in quedan:
+                motivos[i] = "El km baja frente a otros registros del mismo vehículo en el archivo"
+    if motivos:
+        omitir.loc[list(motivos)] = True
+        detalle = pd.DataFrame({
+            "id_servicio": df.loc[list(motivos), "id_servicio"].values if "id_servicio" in df.columns else None,
+            "placa_vehiculo": placa.loc[list(motivos)].values,
+            "fecha": df.loc[list(motivos), "fecha"].values,
+            "kilometraje": km.loc[list(motivos)].values,
+            "motivo": list(motivos.values()),
+        })
+        detalle = (detalle.assign(_f=detalle["fecha"].apply(_fecha_texto))
+                   .sort_values(["placa_vehiculo", "_f", "kilometraje"]).drop(columns="_f"))
+        return omitir, detalle, orden
+    return omitir, vacio, orden
+
+
 def validar_carga_masiva(nombre_hoja: str, df: pd.DataFrame) -> dict:
     """
     Revisa (sin escribir nada) un DataFrame que se quiere AGREGAR a una tabla.
@@ -795,7 +915,16 @@ def validar_carga_masiva(nombre_hoja: str, df: pd.DataFrame) -> dict:
             omitir = omitir | malos
         df.loc[df[col] == '', col] = None
 
-    df_nuevos = df[~omitir]
+    # Regla de km del vehículo: se omiten las filas que la base rechazaría y
+    # las demás se ordenan por fecha y km para guardarlas en ese orden
+    km_conflictos = pd.DataFrame()
+    if tabla == "servicios":
+        km_omitir, km_conflictos, orden_km = revisar_km_carga(df[~omitir], sb)
+        omitir = omitir | km_omitir.reindex(df.index, fill_value=False)
+        df_nuevos = df[~omitir]
+        df_nuevos = df_nuevos.loc[sorted(df_nuevos.index, key=lambda i: orden_km.get(i, (0, 0)))]
+    else:
+        df_nuevos = df[~omitir]
 
     return {
         "tabla": tabla,
@@ -812,6 +941,7 @@ def validar_carga_masiva(nombre_hoja: str, df: pd.DataFrame) -> dict:
         "naturales_vacios": naturales_vacios,
         "valores_invalidos": valores_invalidos,
         "textos_danados": textos_danados,
+        "km_conflictos": km_conflictos,
     }
 
 

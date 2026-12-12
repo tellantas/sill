@@ -1049,7 +1049,8 @@ def subir_datos_csv(embedded=False):
         st.dataframe(df_nuevo.head(), use_container_width=True, hide_index=True)
 
         try:
-            rev = validar_carga_masiva(hojas[tipo_dato], df_nuevo)
+            with st.spinner("Revisando el archivo (IDs, valores y kilometrajes)..."):
+                rev = validar_carga_masiva(hojas[tipo_dato], df_nuevo)
         except Exception as e:
             st.error(f"❌ No se puede cargar el archivo: {str(e)}")
             return
@@ -1101,6 +1102,19 @@ def subir_datos_csv(embedded=False):
             st.warning(f"⚠️ La columna `{col}` tiene letras dañadas (�) que no se pudieron corregir: "
                        f"{detalle}. Esas filas se **omitirán**. Corrija las tildes en el archivo, "
                        "guárdelo como **CSV UTF-8** y vuelva a subirlo.")
+        km_conf = rev.get('km_conflictos')
+        if km_conf is not None and not km_conf.empty:
+            st.warning(f"⚠️ {len(km_conf)} fila(s) de {km_conf['placa_vehiculo'].nunique()} vehículo(s) tienen un "
+                       "**kilometraje menor** que un registro anterior del mismo vehículo (en el archivo o en el "
+                       "sistema). La regla de km no permite guardarlas, así que se **omitirán**; el resto se "
+                       "guarda en orden de fecha y km. Si un km está mal digitado, corríjalo en el archivo y "
+                       "vuelva a subirlo.")
+            with st.expander("Ver filas omitidas por kilometraje"):
+                st.dataframe(km_conf, use_container_width=True, hide_index=True)
+                st.download_button("⬇️ Descargar filas omitidas (CSV)",
+                                   km_conf.to_csv(index=False, sep=';').encode('utf-8-sig'),
+                                   file_name="filas_omitidas_kilometraje.csv", mime="text/csv",
+                                   key="csv_km_omitidas")
         if rev['ids_vacios']:
             st.warning(f"⚠️ {rev['ids_vacios']} fila(s) no tienen `{pk}` y se omitirán.")
         if fuera_de_clientes:
