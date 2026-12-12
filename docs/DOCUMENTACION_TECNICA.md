@@ -30,7 +30,7 @@
 | `vw_movimientos` | Movimientos sin duplicar (todos los `_M` + los `_S` sin gemelo). Columnas renombradas: `id_movimiento`, `tipo`, `usuario` |
 | `vw_ultimo_movimiento_llanta` | Último movimiento y estado resultante de cada llanta |
 | `vw_profundidades` | Historial de profundidades por medición (Power BI) |
-| `vw_fvu`, `vw_fvu_informe` | Informe de fin de vida útil: retiro, causa FVU, km, profundidades y costos por vida (Power BI) |
+| `vw_fvu` | Informe de fin de vida útil: retiro, causa FVU, km, profundidades, costos por vida, costo/km total y rendimiento (Power BI). No la usa la app |
 | `vw_inventario`, `vw_servicios_detalle` | Vistas de informes (Power BI); no las usa la app |
 
 **Columnas calculadas por la base** (la app no las escribe):
@@ -74,7 +74,7 @@ Para cambios masivos de **solo texto** (por ejemplo, la corrección de acentos) 
 - `leer_csv_subido(archivo)`: lee UTF-8 o Windows-1252 (Excel) y detecta el separador `,` o `;`.
 - `reparar_texto(valor)`: corrige la doble codificación (`Ã³` → `ó`, `ï¿½` → `�`) y las palabras conocidas con `�` (`S�` → `Sí`).
 - `normalizar_tipo_servicio(valor)`: deja los nombres oficiales de `tipo_servicio`.
-- `validar_carga_masiva(nombre, df)`: revisa IDs vacíos, repetidos o existentes, placa/NIT ya registrados, valores de enum y textos con `�` que no se pudieron corregir. Devuelve las filas listas y los motivos de las omitidas.
+- `validar_carga_masiva(nombre, df)`: revisa IDs vacíos, repetidos o existentes, placa/NIT ya registrados, valores de enum y textos con `�` que no se pudieron corregir. En servicios aplica además `revisar_km_carga`: la regla de km del vehículo contra el archivo y la base (servicios y alineaciones); conserva por vehículo la subsecuencia más larga de km que no baja, omite el resto (`km_conflictos`, con motivo) y entrega las filas ordenadas por fecha y km para que la base las acepte. Devuelve las filas listas y los motivos de las omitidas.
 - `agregar_registros(tabla, df)`: INSERT por lotes de 500.
 
 ## 5. `sill.py` – estructura

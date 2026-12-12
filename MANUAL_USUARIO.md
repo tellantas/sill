@@ -259,6 +259,7 @@ La carga **solo agrega**: nunca modifica ni borra los datos existentes. Se omite
 - **Vehículos, columna `estado`:** solo admite `no_asignado`, `activo` o `fuera_de_servicio` (se aceptan mayúsculas y espacios, p. ej. "Fuera de servicio"). Las filas con otro valor se omiten y se indica cuál fue.
 - **Llantas, columna `disponibilidad`:** solo admite `llanta_nueva`, `al_piso`, `recambio`, `reencauche` o `FVU` (se acepta en minúsculas, p. ej. "fvu").
 - **Llantas, servicios y movimientos:** solo se compara el ID, porque un dato repetido puede ser legítimo (por ejemplo, un servicio que se volvió a ejecutar). Las columnas del archivo que no existen en la tabla se ignoran. Al terminar se muestra el total antes y después de la carga.
+- **Servicios y movimientos, kilometraje del vehículo:** el sistema no permite que el km de un vehículo baje. Antes de guardar se revisa el archivo contra el historial: el mismo día puede tener varios km (se guardan de menor a mayor), pero se **omiten** las filas con un km menor que un registro anterior del mismo vehículo. Se conserva la mayor cantidad posible de filas por vehículo, así que un km mal digitado (por ejemplo, un dígito de más) se omite sin bloquear el resto. Las filas omitidas se pueden ver y **descargar en CSV** para corregirlas y volver a subirlas.
 
 **Codificación y tildes:**
 - Se aceptan archivos guardados desde Excel ("CSV" o "CSV UTF-8") con separador coma o punto y coma.
