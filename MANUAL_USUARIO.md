@@ -2,7 +2,7 @@
 
 ## Sistema Integrado de Llantas (SILL)
 
-**Versión:** 1.2  
+**Versión:** 1.3  
 **Fecha:** diciembre de 2026  
 **Dirigido a:** administradores, supervisores, operarios y administradores de cliente
 
@@ -34,7 +34,7 @@ Seleccione **Cerrar Sesión** en la barra lateral. Cierre siempre la sesión cua
 | Nivel | Rol | Opciones principales visibles |
 |---|---|---|
 | 1 | Administrador | Clientes, vehículos, llantas, estado de llantas, servicios, reportes, subir/exportar datos, edición de datos y usuarios |
-| 2 | Supervisor | Vehículos, llantas, estado de llantas, servicios, reportes, subir/exportar datos de sus clientes, edición de datos, aprobación de reencauches de sus clientes y **Mis Operarios** |
+| 2 | Supervisor | Vehículos, llantas, estado de llantas, servicios, reportes, subir/exportar datos de sus clientes, edición de datos (incluye precios y reencauches de cada llanta), aprobación de reencauches, asignación de precios de sus clientes y **Mis Operarios** (crear y editar operarios) |
 | 3 | Operario | Llantas, estado de llantas, servicios, reportes y exportación |
 | 4 | Admin Cliente | Vehículos, llantas, estado de llantas, servicios, reportes, exportación y edición de datos de los clientes asignados |
 
@@ -105,8 +105,9 @@ El sistema mantiene el **kilometraje actual** de cada vehículo con el último r
 2. Abra **Registrar Llanta**.
 3. Seleccione el **Cliente** y el **Frente**.
 4. Complete **Marca de Llanta**, **Diseño** y **Dimensión**.
-5. Deje vacío **ID Llanta** para que el sistema lo genere automáticamente, salvo que deba conservar un identificador existente.
-6. Seleccione **Registrar Llanta**.
+5. Si tiene el dato, escriba el **Precio de la llanta (opcional)**. Puede dejarlo en 0 y asignarlo después en **Estado de Llantas → Asignación de Precios**, por ejemplo de forma masiva cuando llegue la factura.
+6. Deje vacío **ID Llanta** para que el sistema lo genere automáticamente, salvo que deba conservar un identificador existente.
+7. Seleccione **Registrar Llanta**.
 
 El sistema muestra un mensaje verde con el ID asignado y limpia el campo **ID Llanta**; cliente, frente, marca, diseño y dimensión se conservan para registrar la siguiente llanta. No se permite repetir un **ID Llanta** opcional dentro del mismo cliente.
 
@@ -123,7 +124,7 @@ Ingrese a **Estado de Llantas** y utilice las siguientes pestañas:
   - **Editar precios llanta por llanta:** despliegue esta sección para cambiar precios individuales en la tabla.
   - Al guardar, los costos/km de las llantas modificadas se recalculan automáticamente.
 
-La aprobación de reencauches la hacen el administrador y el supervisor (solo de sus clientes). La asignación de precios requiere permisos de administrador.
+La aprobación de reencauches y la asignación de precios las hacen el administrador y el supervisor (este, solo de sus clientes). El supervisor también puede cambiar el precio de cada vida y el reencauche (banda) de cada vida de una llanta en **Editar/Eliminar Datos → Llantas**.
 
 ## 8. Servicios
 
@@ -271,7 +272,7 @@ El archivo debe incluir la columna de ID de la tabla (`id_cliente`, `id_vehiculo
 
 ## 12. Gestión de usuarios
 
-La gestión completa está destinada al administrador. El supervisor tiene la opción **Mis Operarios** (ver más abajo).
+La gestión completa está destinada al administrador. El supervisor tiene la opción **Mis Operarios**, para crear y editar operarios de sus clientes (ver más abajo).
 
 ### Crear un usuario
 
@@ -291,12 +292,22 @@ La gestión completa está destinada al administrador. El supervisor tiene la op
 
 ### Mis Operarios (supervisor)
 
-1. Ingrese a **Mis Operarios**. Aparecen los operarios cuyos clientes están todos asignados a usted.
-2. Seleccione el operario.
-3. Cambie el nombre de usuario, el nombre completo o la contraseña (escríbala dos veces).
-4. Seleccione **Guardar Cambios**.
+**Crear un operario**
 
-El nivel, los clientes asignados y la activación de un usuario solo los cambia el administrador.
+1. Ingrese a **Mis Operarios** y abra **Crear operario**.
+2. Escriba el nombre de usuario, el nombre completo y la contraseña (dos veces).
+3. Elija uno o más clientes. Solo aparecen los clientes asignados a usted.
+4. Seleccione **Crear Operario**. El usuario queda con nivel 3 (Operario) y activo.
+
+**Editar un operario**
+
+1. Ingrese a **Mis Operarios** y abra **Mis operarios**. Aparecen los operarios cuyos clientes están todos asignados a usted.
+2. Seleccione el operario.
+3. Cambie el nombre de usuario, el nombre completo, la contraseña (escríbala dos veces) o los clientes (solo entre los suyos).
+4. Para bloquear temporalmente al operario, desmarque **Operario activo (puede iniciar sesión)**.
+5. Seleccione **Guardar Cambios**.
+
+El nivel de un usuario y los supervisores, administradores y admin cliente solo los gestiona el administrador. Si un operario tiene además un cliente que no es suyo, el supervisor no lo ve.
 
 Asigne únicamente los permisos y clientes necesarios para las funciones de cada persona.
 

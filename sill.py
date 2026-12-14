@@ -2345,8 +2345,8 @@ def ver_llantas_disponibles():
         st.subheader("💲 Asignación de Precios")
         mostrar_aviso('precios')
 
-        if st.session_state.get('nivel', 99) != 1:
-            st.warning("⚠️ Solo el administrador puede asignar precios")
+        if st.session_state.get('nivel', 99) not in (1, 2):
+            st.warning("⚠️ Solo el administrador y el supervisor pueden asignar precios")
         else:
             cols_precio_vida = ['precio_vida1', 'precio_vida2', 'precio_vida3', 'precio_vida4']
 
@@ -3056,6 +3056,13 @@ def crear_llantas():
         reenc_nueva = None
         marca_casco = ''
         precio_vida2_nueva = 0.0
+        precio_vida1_nueva = 0.0
+        if not es_reencauche:
+            precio_vida1_nueva = st.number_input(
+                "💰 Precio de la llanta (opcional)", min_value=0.0, value=0.0, step=10000.0,
+                key="llanta_precio_nueva",
+                help="Puedes dejarlo en 0 y asignarlo después en Estado de Llantas → Asignación de Precios "
+                     "(por ejemplo, de forma masiva cuando llegue la factura).")
         if es_reencauche:
             st.caption("La llanta se crea en **vida 2**, en estado reencauche aprobado (disponible para montar). "
                        "La marca, la referencia y la dimensión de arriba no se usan.")
@@ -3117,7 +3124,7 @@ def crear_llantas():
                     'placa_actual': '',
                     'posicion_actual': '',
                     'estado_reencauche': '',
-                    'precio_vida1': 0,
+                    'precio_vida1': precio_vida1_nueva,
                     'reencauche1': '',
                     'precio_vida2': 0,
                     'reencauche2': '',
@@ -3154,7 +3161,8 @@ def crear_llantas():
                     st.stop()
                 avisar_y_recargar('llanta', f"✅ Llanta creada con éxito - ID: **{id_llanta}**"
                                   + (f" (reencauche, vida 2: {texto_reencauche(reenc_nueva)})" if es_reencauche else ""),
-                                  limpiar=['llanta_id_usuario', 'llanta_es_reencauche', 'llanta_precio_reenc'])
+                                  limpiar=['llanta_id_usuario', 'llanta_es_reencauche', 'llanta_precio_reenc',
+                                           'llanta_precio_nueva'])
     
 
 # Debido al límite de caracteres, las funciones restantes (montaje, servicios, desmontaje, reportes, gestión de usuarios y main) 
@@ -4496,11 +4504,80 @@ def operarios_del_supervisor(df_usuarios):
     return df_usuarios[df_usuarios.apply(a_cargo, axis=1)]
 
 
+def _selector_clientes_supervisor(key, actuales=None):
+    """Multiselect con solo los clientes asignados al supervisor actual."""
+    mis_clientes = [str(c).strip() for c in obtener_clientes_accesibles()]
+    df_cli = leer_hoja(SHEET_CLIENTES)
+    nombres = {}
+    if not df_cli.empty:
+        nombres = dict(zip(df_cli['nit'].astype(str).str.strip(), df_cli['nombre_cliente']))
+    por_defecto = [c for c in (actuales or []) if c in mis_clientes]
+    if not por_defecto and len(mis_clientes) == 1:
+        por_defecto = mis_clientes
+    elegidos = st.multiselect("Clientes del operario", options=mis_clientes, default=por_defecto,
+                              format_func=lambda n: f"{nombres.get(n, 'NIT')} - {n}", key=key)
+    return [str(c) for c in elegidos]
+
+
+def crear_operario_supervisor():
+    """Supervisor: crea operarios (nivel 3) solo para sus clientes."""
+    st.subheader("Crear operario")
+    st.caption("El usuario se crea con nivel 3 (Operario) y solo puede tener clientes que tú tienes asignados.")
+    mostrar_aviso('crear_operario')
+
+    col1, col2 = st.columns(2)
+    with col1:
+        nuevo_usuario = st.text_input("Nombre de Usuario", key="sup_crear_usuario")
+        nuevo_nombre = st.text_input("Nombre Completo", key="sup_crear_nombre")
+    with col2:
+        nueva_password = st.text_input("Contraseña", type="password", key="sup_crear_password")
+        confirmar = st.text_input("Confirmar Contraseña", type="password", key="sup_crear_confirmar")
+    clientes = _selector_clientes_supervisor("sup_crear_clientes")
+
+    if st.button("💾 Crear Operario", key="sup_crear_btn", type="primary"):
+        nuevo_usuario, nuevo_nombre = nuevo_usuario.strip(), nuevo_nombre.strip()
+        mis_clientes = {str(c).strip() for c in obtener_clientes_accesibles()}
+        if not nuevo_usuario or not nuevo_nombre or not nueva_password:
+            st.error("Debes completar usuario, nombre y contraseña")
+            return
+        if nueva_password != confirmar:
+            st.error("Las contraseñas no coinciden")
+            return
+        if not clientes:
+            st.error("Debes asignar al menos un cliente")
+            return
+        if not set(clientes) <= mis_clientes:
+            st.error("Solo puedes asignar tus propios clientes")
+            return
+        df_usuarios = leer_hoja_fresco(SHEET_USUARIOS)
+        if existe_valor(df_usuarios, 'usuario', nuevo_usuario):
+            st.error("Este nombre de usuario ya existe")
+            return
+        id_usuario = generar_id_usuario(nuevo_nombre, df_usuarios)
+        try:
+            insertar_filas(SHEET_USUARIOS, [{
+                'id_usuario': id_usuario,
+                'usuario': nuevo_usuario,
+                'password_hash': nueva_password,
+                'nivel': 3,
+                'nombre': nuevo_nombre,
+                'clientes_asignados': ','.join(clientes),
+                'activo': 'Sí',
+            }])
+        except Exception as e:
+            st.error(f"❌ No se pudo crear el operario: {e}")
+            return
+        avisar_y_recargar('crear_operario', f"✅ Operario {nuevo_usuario} creado con éxito - ID: {id_usuario}",
+                          limpiar=['sup_crear_usuario', 'sup_crear_nombre', 'sup_crear_password',
+                                   'sup_crear_confirmar', 'sup_crear_clientes'])
+
+
 def editar_operarios_supervisor():
-    """Supervisor: cambia usuario, nombre y contraseña de sus operarios (no el nivel ni los clientes)."""
+    """Supervisor: edita usuario, nombre, contraseña, clientes (solo los suyos) y estado de sus operarios."""
     st.subheader("Mis operarios")
-    st.caption("Puedes cambiar el nombre de usuario, el nombre completo y la contraseña de los operarios "
-               "de tus clientes. El nivel y los clientes asignados solo los cambia un administrador.")
+    st.caption("Puedes cambiar el nombre de usuario, el nombre completo, la contraseña, los clientes "
+               "(solo entre los tuyos) y activar o desactivar a los operarios de tus clientes. "
+               "El nivel solo lo cambia un administrador.")
     mostrar_aviso('ed_operario')
 
     df_usuarios = leer_hoja(SHEET_USUARIOS)
@@ -4509,14 +4586,15 @@ def editar_operarios_supervisor():
         st.info("No tienes operarios asignados a tus clientes")
         return
 
-    st.dataframe(operarios.reindex(columns=['id_usuario', 'usuario', 'nombre']),
-                 use_container_width=True, hide_index=True)
+    vista = operarios.reindex(columns=['id_usuario', 'usuario', 'nombre', 'clientes_asignados', 'activo'])
+    st.dataframe(vista, use_container_width=True, hide_index=True)
 
     id_sel = st.selectbox(
         "Seleccionar operario", options=operarios['id_usuario'].tolist(),
         format_func=lambda i: f"[{i}] {operarios.loc[operarios['id_usuario'] == i, 'nombre'].values[0]}",
         key="sup_operario_sel")
     op = operarios[operarios['id_usuario'] == id_sel].iloc[0]
+    actuales = [c.strip() for c in limpiar_clientes_asignados(op.get('clientes_asignados', '')).split(',') if c.strip()]
 
     col1, col2 = st.columns(2)
     with col1:
@@ -4526,6 +4604,9 @@ def editar_operarios_supervisor():
         edit_password = st.text_input("Nueva Contraseña (dejar vacío para mantener)", type="password",
                                       key=f"sup_op_password_{id_sel}")
         confirmar = st.text_input("Confirmar Contraseña", type="password", key=f"sup_op_confirmar_{id_sel}")
+    edit_clientes = _selector_clientes_supervisor(f"sup_op_clientes_{id_sel}", actuales)
+    edit_activo = st.checkbox("Operario activo (puede iniciar sesión)", value=op.get('activo', 'Sí') != 'No',
+                              key=f"sup_op_activo_{id_sel}")
 
     if st.button("💾 Guardar Cambios", key="sup_op_guardar", type="primary"):
         edit_usuario, edit_nombre = edit_usuario.strip(), edit_nombre.strip()
@@ -4535,16 +4616,25 @@ def editar_operarios_supervisor():
         if edit_password and edit_password != confirmar:
             st.error("Las contraseñas no coinciden")
             return
+        if not edit_clientes:
+            st.error("El operario debe tener al menos un cliente")
+            return
         df_todos = leer_hoja_fresco(SHEET_USUARIOS)
         # Se vuelve a comprobar con datos frescos que siga siendo su operario
         if id_sel not in operarios_del_supervisor(df_todos)['id_usuario'].tolist():
             st.error("Este usuario ya no es un operario de tus clientes")
             return
+        mis_clientes = {str(c).strip() for c in obtener_clientes_accesibles()}
+        if not set(edit_clientes) <= mis_clientes:
+            st.error("Solo puedes asignar tus propios clientes")
+            return
         otros = df_todos[df_todos['id_usuario'] != id_sel]
         if existe_valor(otros, 'usuario', edit_usuario):
             st.error("Este nombre de usuario ya existe")
             return
-        cambios = {'usuario': edit_usuario, 'nombre': edit_nombre}
+        cambios = {'usuario': edit_usuario, 'nombre': edit_nombre,
+                   'clientes_asignados': ','.join(edit_clientes),
+                   'activo': 'Sí' if edit_activo else 'No'}
         if edit_password:
             cambios['password_hash'] = edit_password
         actualizar_fila(SHEET_USUARIOS, id_sel, cambios)
@@ -4559,7 +4649,11 @@ def gestion_usuarios():
     st.header("👥 Gestión de Usuarios")
 
     if st.session_state.get('nivel') == 2:
-        editar_operarios_supervisor()
+        tab_editar, tab_crear = pestanas(["✏️ Mis operarios", "➕ Crear operario"], key="sec_operarios")
+        if tab_crear:
+            crear_operario_supervisor()
+        if tab_editar:
+            editar_operarios_supervisor()
         return
 
     if not verificar_permiso(1):
@@ -4878,7 +4972,7 @@ def main():
             if st.session_state['nivel'] == 1:
                 st.success("✅ Acceso Total al Sistema")
             elif st.session_state['nivel'] == 2:
-                st.info("✅ Vehículos, Llantas, Servicios (Montaje, Desmontaje, Alineación, Rotación), Aprobar reencauches, Reportes, Subir CSV y Exportar (sus clientes), Editar datos, Mis operarios (usuario, nombre y contraseña), Mi Perfil\n❌ Clientes, otros usuarios")
+                st.info("✅ Vehículos, Llantas, Servicios (Montaje, Desmontaje, Alineación, Rotación), Aprobar reencauches, Precios y reencauches (bandas) de llantas, Reportes, Subir CSV y Exportar (sus clientes), Editar datos, Mis operarios (crear y editar, solo con sus clientes), Mi Perfil\n❌ Clientes, otros usuarios")
             elif st.session_state['nivel'] == 3:
                 st.warning("✅ Llantas, Servicios (Montaje, Desmontaje, Alineación, Rotación), Reportes, Mi Perfil (solo registrar)\n❌ Vehículos, Clientes, Editar datos")
             elif st.session_state['nivel'] == 4:
