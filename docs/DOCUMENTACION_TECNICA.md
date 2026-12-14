@@ -90,21 +90,22 @@ Para cambios masivos de **solo texto** (por ejemplo, la corrección de acentos) 
 | Nivel | Menú |
 |---|---|
 | 1 Administrador | Clientes, Vehículos, Llantas, Estado de llantas, Servicios, Reportes, Subir/Exportar, Editar/Eliminar, Gestión de Usuarios, Mi Perfil |
-| 2 Supervisor | Vehículos, Llantas, Estado de llantas, Servicios, Reportes, Subir/Exportar (sus clientes), Editar/Eliminar, **Mis Operarios**, Mi Perfil |
+| 2 Supervisor | Vehículos, Llantas, Estado de llantas, Servicios, Reportes, Subir/Exportar (sus clientes), Editar/Eliminar, Aprobar reencauches, Precios y Bandas (sus clientes), **Mis Operarios** (crear y editar), Mi Perfil |
 | 3 Operario | Llantas, Estado de llantas, Servicios, Reportes, Exportar, Mi Perfil |
 | 4 Admin Cliente | Vehículos, Llantas, Estado de llantas, Servicios, Reportes, Exportar, Editar/Eliminar, Mi Perfil |
 
 **Módulos**
 - `login()`: entra con usuario o ID; **rechaza usuarios con `activo = false`**.
 - `servicios_integrados()`: Registro de servicio (`registrar_servicios`, búsqueda de llanta con `llantas_para_servicio`), Montaje, Desmontaje, Alineación y Rotación completa.
-- `ver_llantas_disponibles()`: Estado de llantas, aprobación de reencauches (con catálogo), costos y precios.
+- `ver_llantas_disponibles()`: Estado de llantas, aprobación de reencauches (con catálogo), costos y precios. La pestaña **Precios y Bandas** es para niveles 1 y 2; el supervisor solo ve llantas de sus clientes. La asignación masiva aplica precio, banda o ambos. La banda de la vida N se guarda en `reencauche{N-1}` (texto) e `id_reencauche{N-1}` (catálogo), solo en llantas con `vida_actual >= N`. Solo se recalculan los costos/km cuando cambia el precio.
+- `crear_llantas()`: el precio de vida 1 es opcional al crear una llanta nueva (`llanta_precio_nueva`, 0 por defecto). La llanta que llega reencauchada pide el precio de vida 2.
 - `eliminar_corregir_datos()`: edición y borrado por tabla; `editar_rotaciones()` y `editar_alineaciones()`.
 - `subir_exportar_datos()`: `subir_datos_csv()` (admin y supervisor) y `exportar_datos()` / `armar_csv_exportacion()` (CSV en UTF-8 con BOM, por partes).
 - `reportes()`: informe de Power BI (`POWERBI_EMBED`).
 - `mi_perfil()`: cada usuario cambia su usuario, nombre y contraseña.
 - `gestion_usuarios()`:
   - Administrador: crear, ver, editar (incluye nivel, clientes y la casilla **Usuario activo**) y eliminar.
-  - Supervisor: `editar_operarios_supervisor()` con los operarios de `operarios_del_supervisor()`. Son los operarios cuyos clientes son todos suyos; puede cambiarles usuario, nombre y contraseña, pero no nivel ni clientes.
+  - Supervisor: pestañas **Mis operarios** (`editar_operarios_supervisor()`) y **Crear operario** (`crear_operario_supervisor()`). Ve los operarios de `operarios_del_supervisor()`, es decir, aquellos cuyos clientes son todos suyos. Puede cambiarles usuario, nombre, contraseña, clientes (solo entre los suyos, con `_selector_clientes_supervisor()`) y activo. Crea usuarios siempre con nivel 3 mediante `insertar_filas` (INSERT de una fila). Al guardar se vuelve a comprobar con datos frescos que los clientes sean suyos.
 
 ## 6. Permisos
 

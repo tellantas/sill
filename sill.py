@@ -2036,7 +2036,7 @@ def ver_llantas_disponibles():
         st.info("No tienes clientes asignados")
         return
 
-    tab1, tab2, tab3, tab4 = pestanas(["📋 Ver Todas", "✅ Aprobar Reencauches", "💰 Análisis de Costos", "💲 Asignación de Precios"], key="sec_estado_llantas")
+    tab1, tab2, tab3, tab4 = pestanas(["📋 Ver Todas", "✅ Aprobar Reencauches", "💰 Análisis de Costos", "💲 Precios y Bandas"], key="sec_estado_llantas")
 
     if tab1:
         st.subheader("Inventario de Llantas")
@@ -2342,17 +2342,17 @@ def ver_llantas_disponibles():
             st.info("No hay suficientes datos de servicios para calcular el costo/km acumulado")
 
     if tab4:
-        st.subheader("💲 Asignación de Precios")
+        st.subheader("💲 Asignación de Precios y Bandas de Reencauche")
         mostrar_aviso('precios')
 
-        if st.session_state.get('nivel', 99) != 1:
-            st.warning("⚠️ Solo el administrador puede asignar precios")
+        if st.session_state.get('nivel', 99) not in (1, 2):
+            st.warning("⚠️ Solo el administrador y el supervisor pueden asignar precios")
         else:
             cols_precio_vida = ['precio_vida1', 'precio_vida2', 'precio_vida3', 'precio_vida4']
 
             # ---------- ASIGNACIÓN MASIVA ----------
             st.write("### Asignación masiva")
-            st.caption("Filtra las llantas, marca las que quieras y aplica el mismo precio a todas.")
+            st.caption("Filtra las llantas, marca las que quieras y aplica el mismo precio, la misma banda de reencauche o ambos a todas.")
 
             df_clientes_p = filtrar_por_clientes(leer_hoja(SHEET_CLIENTES), 'nit', clientes_acceso)
             nombres_clientes = dict(zip(df_clientes_p['nit'], df_clientes_p['nombre_cliente'])) if not df_clientes_p.empty else {}
@@ -2369,7 +2369,8 @@ def ver_llantas_disponibles():
                 st.stop()
             df_llantas = resultado_busqueda("precios", lambda: leer_filtrado(
                 SHEET_LLANTAS, 'id_llanta,nit_cliente,marca_llanta,referencia,dimension,vida_actual,disponibilidad,'
-                + ','.join(cols_precio_vida), eq={'nit_cliente': str(buscados_p['nit'])}))
+                'reencauche1,reencauche2,reencauche3,' + ','.join(cols_precio_vida),
+                eq={'nit_cliente': str(buscados_p['nit'])}))
             st.caption(f"{len(df_llantas):,} llantas de {nombres_clientes.get(buscados_p['nit'], buscados_p['nit'])}")
 
             col_f1, col_f2, col_f3 = st.columns(3)
@@ -2393,12 +2394,29 @@ def ver_llantas_disponibles():
                 if filtro_disp_p != 'Todas':
                     df_masivo = df_masivo[df_masivo['disponibilidad'].astype(str) == filtro_disp_p]
 
+            que_asignar = st.radio("¿Qué asignar?", ["💰 Precio", "♻️ Banda de reencauche", "💰 Precio y ♻️ banda"],
+                                   horizontal=True, key="masivo_que_asignar")
+            con_precio = "Precio" in que_asignar
+            con_banda = "banda" in que_asignar.lower()
+
             col_p1, col_p2 = st.columns(2)
             with col_p1:
-                vida_precio = st.selectbox("Vida a la que aplica el precio", options=[1, 2, 3, 4],
-                                           format_func=lambda v: f"Vida {v}", key="precio_masivo_vida")
+                vida_precio = st.selectbox("Vida a la que aplica", options=[2, 3, 4] if con_banda else [1, 2, 3, 4],
+                                           format_func=lambda v: f"Vida {v}", key=f"precio_masivo_vida_{con_banda}")
+            precio_masivo = 0.0
             with col_p2:
-                precio_masivo = st.number_input("💰 Precio", min_value=0.0, value=0.0, step=10000.0, key="precio_masivo_valor")
+                if con_precio:
+                    precio_masivo = st.number_input("💰 Precio", min_value=0.0, value=0.0, step=10000.0, key="precio_masivo_valor")
+            banda_sel = None
+            if con_banda:
+                st.caption(f"Banda (reencauche) de la vida {vida_precio}, desde el catálogo de reencauches. "
+                           f"Solo se asigna a llantas que ya están en vida {vida_precio} o más.")
+                try:
+                    df_cat_banda = cargar_catalogo_reencauche()
+                except Exception as error:
+                    st.error(f"No se pudo leer el catálogo de reencauches en Supabase: {error}")
+                    df_cat_banda = pd.DataFrame()
+                banda_sel = selector_reencauche(df_cat_banda, "banda_masiva", columnas=st.columns(4))
 
             if df_masivo.empty:
                 st.info("No hay llantas que cumplan los filtros")
@@ -2408,7 +2426,10 @@ def ver_llantas_disponibles():
                 seleccionar_todas = st.checkbox(f"Seleccionar las {len(df_masivo)} llantas filtradas", key=f"precio_sel_todas_{clave_filtros}")
 
                 col_precio_sel = f'precio_vida{vida_precio}'
-                cols_vista = [c for c in ['id_llanta', 'marca_llanta', 'referencia', 'dimension', 'vida_actual', col_precio_sel] if c in df_masivo.columns]
+                col_banda_sel = f'reencauche{vida_precio - 1}'
+                cols_vista = [c for c in ['id_llanta', 'marca_llanta', 'referencia', 'dimension', 'vida_actual']
+                              + ([col_precio_sel] if con_precio else []) + ([col_banda_sel] if con_banda else [])
+                              if c in df_masivo.columns]
                 df_vista = df_masivo[cols_vista].copy()
                 df_vista.insert(0, 'seleccionar', seleccionar_todas)
 
@@ -2422,13 +2443,22 @@ def ver_llantas_disponibles():
                         'dimension':    st.column_config.TextColumn("Dimensión"),
                         'vida_actual':  st.column_config.NumberColumn("Vida actual"),
                         col_precio_sel: st.column_config.NumberColumn(f"Precio actual vida {vida_precio}", format="$ %d"),
+                        col_banda_sel:  st.column_config.TextColumn(f"Banda actual vida {vida_precio}"),
                     },
                     disabled=[c for c in cols_vista],
                     hide_index=True,
                     use_container_width=True,
-                    key=f"precio_masivo_tabla_{clave_filtros}_{vida_precio}_{seleccionar_todas}"
+                    key=f"precio_masivo_tabla_{clave_filtros}_{vida_precio}_{que_asignar}_{seleccionar_todas}"
                 )
                 ids_seleccionados = df_seleccion.loc[df_seleccion['seleccionar'], 'id_llanta'].astype(str).tolist()
+
+                # La banda de la vida N solo aplica a llantas que ya llegaron a esa vida
+                ids_sin_vida = []
+                if con_banda and ids_seleccionados:
+                    vidas = pd.to_numeric(df_seleccion.set_index(df_seleccion['id_llanta'].astype(str))
+                                          .loc[ids_seleccionados, 'vida_actual'], errors='coerce').fillna(1)
+                    ids_sin_vida = vidas[vidas < vida_precio].index.tolist()
+                ids_aplicar = [i for i in ids_seleccionados if i not in set(ids_sin_vida)]
 
                 col_btn1, col_btn2 = st.columns([1, 3])
                 with col_btn1:
@@ -2436,25 +2466,49 @@ def ver_llantas_disponibles():
                                             disabled=len(ids_seleccionados) == 0, key="precio_masivo_aplicar")
                 with col_btn2:
                     if ids_seleccionados:
-                        st.write(f"Se asignará **${precio_masivo:,.0f}** como precio de **vida {vida_precio}** a **{len(ids_seleccionados)}** llantas")
+                        partes = []
+                        if con_precio:
+                            partes.append(f"**${precio_masivo:,.0f}** como precio")
+                        if con_banda and banda_sel is not None:
+                            partes.append(f"la banda **{texto_reencauche(banda_sel)}**")
+                        st.write(f"Se asignará {' y '.join(partes)} de **vida {vida_precio}** a **{len(ids_aplicar)}** llantas")
+                        if ids_sin_vida:
+                            st.caption(f"⚠️ {len(ids_sin_vida)} llantas seleccionadas no han llegado a la vida "
+                                       f"{vida_precio} y se omiten: {', '.join(ids_sin_vida[:10])}"
+                                       + ("…" if len(ids_sin_vida) > 10 else ""))
 
                 if aplicar_btn:
-                    if precio_masivo <= 0:
+                    if con_precio and precio_masivo <= 0:
                         st.error("⚠️ Debes ingresar un precio mayor a cero")
+                    elif con_banda and banda_sel is None:
+                        st.error("⚠️ Debes elegir la banda del catálogo de reencauches")
+                    elif not ids_aplicar:
+                        st.error(f"⚠️ Ninguna de las llantas seleccionadas está en vida {vida_precio} o más")
                     else:
                         # Solo las llantas seleccionadas y sus servicios (filtrado en el servidor)
-                        df_todos = leer_filtrado(SHEET_LLANTAS, in_=('id_llanta', ids_seleccionados))
-                        df_todos[col_precio_sel] = precio_masivo
+                        df_todos = leer_filtrado(SHEET_LLANTAS, in_=('id_llanta', ids_aplicar))
+                        if con_precio:
+                            df_todos[col_precio_sel] = precio_masivo
+                        if con_banda:
+                            df_todos[col_banda_sel] = texto_reencauche(banda_sel)
+                            df_todos[f'id_reencauche{vida_precio - 1}'] = valor_nativo(banda_sel['id'])
                         df_todos['fecha_modificacion'] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        srv_sel = leer_filtrado(SHEET_SERVICIOS, 'id_servicio,id_llanta,vida,km_llanta',
-                                                in_=('id_llanta', ids_seleccionados))
-                        df_todos = recalcular_costos_km_lote(df_todos, srv_sel, ids_seleccionados)
+                        if con_precio:
+                            srv_sel = leer_filtrado(SHEET_SERVICIOS, 'id_servicio,id_llanta,vida,km_llanta',
+                                                    in_=('id_llanta', ids_aplicar))
+                            df_todos = recalcular_costos_km_lote(df_todos, srv_sel, ids_aplicar)
                         try:
                             guardar_filas(SHEET_LLANTAS, df_todos)
                         except Exception as e:
-                            st.error(f"❌ No se pudieron guardar los precios: {e}")
+                            st.error(f"❌ No se pudieron guardar los cambios: {e}")
                             st.stop()
-                        avisar_y_recargar('precios', f"✅ Precio vida {vida_precio} de ${precio_masivo:,.0f} asignado a {len(ids_seleccionados)} llantas",
+                        hecho = []
+                        if con_precio:
+                            hecho.append(f"precio ${precio_masivo:,.0f}")
+                        if con_banda:
+                            hecho.append(f"banda {texto_reencauche(banda_sel)}")
+                        avisar_y_recargar('precios', f"✅ Vida {vida_precio}: {' y '.join(hecho)} asignado a {len(ids_aplicar)} llantas"
+                                          + (f" ({len(ids_sin_vida)} omitidas por no estar en esa vida)" if ids_sin_vida else ""),
                                           limpiar=[clave_resultado('precios')])
 
             # ---------- EDICIÓN INDIVIDUAL ----------
@@ -3056,6 +3110,13 @@ def crear_llantas():
         reenc_nueva = None
         marca_casco = ''
         precio_vida2_nueva = 0.0
+        precio_vida1_nueva = 0.0
+        if not es_reencauche:
+            precio_vida1_nueva = st.number_input(
+                "💰 Precio de la llanta (opcional)", min_value=0.0, value=0.0, step=10000.0,
+                key="llanta_precio_nueva",
+                help="Puedes dejarlo en 0 y asignarlo después en Estado de Llantas → Precios y Bandas "
+                     "(por ejemplo, de forma masiva cuando llegue la factura).")
         if es_reencauche:
             st.caption("La llanta se crea en **vida 2**, en estado reencauche aprobado (disponible para montar). "
                        "La marca, la referencia y la dimensión de arriba no se usan.")
@@ -3117,7 +3178,7 @@ def crear_llantas():
                     'placa_actual': '',
                     'posicion_actual': '',
                     'estado_reencauche': '',
-                    'precio_vida1': 0,
+                    'precio_vida1': precio_vida1_nueva,
                     'reencauche1': '',
                     'precio_vida2': 0,
                     'reencauche2': '',
@@ -3154,7 +3215,8 @@ def crear_llantas():
                     st.stop()
                 avisar_y_recargar('llanta', f"✅ Llanta creada con éxito - ID: **{id_llanta}**"
                                   + (f" (reencauche, vida 2: {texto_reencauche(reenc_nueva)})" if es_reencauche else ""),
-                                  limpiar=['llanta_id_usuario', 'llanta_es_reencauche', 'llanta_precio_reenc'])
+                                  limpiar=['llanta_id_usuario', 'llanta_es_reencauche', 'llanta_precio_reenc',
+                                           'llanta_precio_nueva'])
     
 
 # Debido al límite de caracteres, las funciones restantes (montaje, servicios, desmontaje, reportes, gestión de usuarios y main) 
@@ -4496,11 +4558,80 @@ def operarios_del_supervisor(df_usuarios):
     return df_usuarios[df_usuarios.apply(a_cargo, axis=1)]
 
 
+def _selector_clientes_supervisor(key, actuales=None):
+    """Multiselect con solo los clientes asignados al supervisor actual."""
+    mis_clientes = [str(c).strip() for c in obtener_clientes_accesibles()]
+    df_cli = leer_hoja(SHEET_CLIENTES)
+    nombres = {}
+    if not df_cli.empty:
+        nombres = dict(zip(df_cli['nit'].astype(str).str.strip(), df_cli['nombre_cliente']))
+    por_defecto = [c for c in (actuales or []) if c in mis_clientes]
+    if not por_defecto and len(mis_clientes) == 1:
+        por_defecto = mis_clientes
+    elegidos = st.multiselect("Clientes del operario", options=mis_clientes, default=por_defecto,
+                              format_func=lambda n: f"{nombres.get(n, 'NIT')} - {n}", key=key)
+    return [str(c) for c in elegidos]
+
+
+def crear_operario_supervisor():
+    """Supervisor: crea operarios (nivel 3) solo para sus clientes."""
+    st.subheader("Crear operario")
+    st.caption("El usuario se crea con nivel 3 (Operario) y solo puede tener clientes que tú tienes asignados.")
+    mostrar_aviso('crear_operario')
+
+    col1, col2 = st.columns(2)
+    with col1:
+        nuevo_usuario = st.text_input("Nombre de Usuario", key="sup_crear_usuario")
+        nuevo_nombre = st.text_input("Nombre Completo", key="sup_crear_nombre")
+    with col2:
+        nueva_password = st.text_input("Contraseña", type="password", key="sup_crear_password")
+        confirmar = st.text_input("Confirmar Contraseña", type="password", key="sup_crear_confirmar")
+    clientes = _selector_clientes_supervisor("sup_crear_clientes")
+
+    if st.button("💾 Crear Operario", key="sup_crear_btn", type="primary"):
+        nuevo_usuario, nuevo_nombre = nuevo_usuario.strip(), nuevo_nombre.strip()
+        mis_clientes = {str(c).strip() for c in obtener_clientes_accesibles()}
+        if not nuevo_usuario or not nuevo_nombre or not nueva_password:
+            st.error("Debes completar usuario, nombre y contraseña")
+            return
+        if nueva_password != confirmar:
+            st.error("Las contraseñas no coinciden")
+            return
+        if not clientes:
+            st.error("Debes asignar al menos un cliente")
+            return
+        if not set(clientes) <= mis_clientes:
+            st.error("Solo puedes asignar tus propios clientes")
+            return
+        df_usuarios = leer_hoja_fresco(SHEET_USUARIOS)
+        if existe_valor(df_usuarios, 'usuario', nuevo_usuario):
+            st.error("Este nombre de usuario ya existe")
+            return
+        id_usuario = generar_id_usuario(nuevo_nombre, df_usuarios)
+        try:
+            insertar_filas(SHEET_USUARIOS, [{
+                'id_usuario': id_usuario,
+                'usuario': nuevo_usuario,
+                'password_hash': nueva_password,
+                'nivel': 3,
+                'nombre': nuevo_nombre,
+                'clientes_asignados': ','.join(clientes),
+                'activo': 'Sí',
+            }])
+        except Exception as e:
+            st.error(f"❌ No se pudo crear el operario: {e}")
+            return
+        avisar_y_recargar('crear_operario', f"✅ Operario {nuevo_usuario} creado con éxito - ID: {id_usuario}",
+                          limpiar=['sup_crear_usuario', 'sup_crear_nombre', 'sup_crear_password',
+                                   'sup_crear_confirmar', 'sup_crear_clientes'])
+
+
 def editar_operarios_supervisor():
-    """Supervisor: cambia usuario, nombre y contraseña de sus operarios (no el nivel ni los clientes)."""
+    """Supervisor: edita usuario, nombre, contraseña, clientes (solo los suyos) y estado de sus operarios."""
     st.subheader("Mis operarios")
-    st.caption("Puedes cambiar el nombre de usuario, el nombre completo y la contraseña de los operarios "
-               "de tus clientes. El nivel y los clientes asignados solo los cambia un administrador.")
+    st.caption("Puedes cambiar el nombre de usuario, el nombre completo, la contraseña, los clientes "
+               "(solo entre los tuyos) y activar o desactivar a los operarios de tus clientes. "
+               "El nivel solo lo cambia un administrador.")
     mostrar_aviso('ed_operario')
 
     df_usuarios = leer_hoja(SHEET_USUARIOS)
@@ -4509,14 +4640,15 @@ def editar_operarios_supervisor():
         st.info("No tienes operarios asignados a tus clientes")
         return
 
-    st.dataframe(operarios.reindex(columns=['id_usuario', 'usuario', 'nombre']),
-                 use_container_width=True, hide_index=True)
+    vista = operarios.reindex(columns=['id_usuario', 'usuario', 'nombre', 'clientes_asignados', 'activo'])
+    st.dataframe(vista, use_container_width=True, hide_index=True)
 
     id_sel = st.selectbox(
         "Seleccionar operario", options=operarios['id_usuario'].tolist(),
         format_func=lambda i: f"[{i}] {operarios.loc[operarios['id_usuario'] == i, 'nombre'].values[0]}",
         key="sup_operario_sel")
     op = operarios[operarios['id_usuario'] == id_sel].iloc[0]
+    actuales = [c.strip() for c in limpiar_clientes_asignados(op.get('clientes_asignados', '')).split(',') if c.strip()]
 
     col1, col2 = st.columns(2)
     with col1:
@@ -4526,6 +4658,9 @@ def editar_operarios_supervisor():
         edit_password = st.text_input("Nueva Contraseña (dejar vacío para mantener)", type="password",
                                       key=f"sup_op_password_{id_sel}")
         confirmar = st.text_input("Confirmar Contraseña", type="password", key=f"sup_op_confirmar_{id_sel}")
+    edit_clientes = _selector_clientes_supervisor(f"sup_op_clientes_{id_sel}", actuales)
+    edit_activo = st.checkbox("Operario activo (puede iniciar sesión)", value=op.get('activo', 'Sí') != 'No',
+                              key=f"sup_op_activo_{id_sel}")
 
     if st.button("💾 Guardar Cambios", key="sup_op_guardar", type="primary"):
         edit_usuario, edit_nombre = edit_usuario.strip(), edit_nombre.strip()
@@ -4535,16 +4670,25 @@ def editar_operarios_supervisor():
         if edit_password and edit_password != confirmar:
             st.error("Las contraseñas no coinciden")
             return
+        if not edit_clientes:
+            st.error("El operario debe tener al menos un cliente")
+            return
         df_todos = leer_hoja_fresco(SHEET_USUARIOS)
         # Se vuelve a comprobar con datos frescos que siga siendo su operario
         if id_sel not in operarios_del_supervisor(df_todos)['id_usuario'].tolist():
             st.error("Este usuario ya no es un operario de tus clientes")
             return
+        mis_clientes = {str(c).strip() for c in obtener_clientes_accesibles()}
+        if not set(edit_clientes) <= mis_clientes:
+            st.error("Solo puedes asignar tus propios clientes")
+            return
         otros = df_todos[df_todos['id_usuario'] != id_sel]
         if existe_valor(otros, 'usuario', edit_usuario):
             st.error("Este nombre de usuario ya existe")
             return
-        cambios = {'usuario': edit_usuario, 'nombre': edit_nombre}
+        cambios = {'usuario': edit_usuario, 'nombre': edit_nombre,
+                   'clientes_asignados': ','.join(edit_clientes),
+                   'activo': 'Sí' if edit_activo else 'No'}
         if edit_password:
             cambios['password_hash'] = edit_password
         actualizar_fila(SHEET_USUARIOS, id_sel, cambios)
@@ -4559,7 +4703,11 @@ def gestion_usuarios():
     st.header("👥 Gestión de Usuarios")
 
     if st.session_state.get('nivel') == 2:
-        editar_operarios_supervisor()
+        tab_editar, tab_crear = pestanas(["✏️ Mis operarios", "➕ Crear operario"], key="sec_operarios")
+        if tab_crear:
+            crear_operario_supervisor()
+        if tab_editar:
+            editar_operarios_supervisor()
         return
 
     if not verificar_permiso(1):
@@ -4878,7 +5026,7 @@ def main():
             if st.session_state['nivel'] == 1:
                 st.success("✅ Acceso Total al Sistema")
             elif st.session_state['nivel'] == 2:
-                st.info("✅ Vehículos, Llantas, Servicios (Montaje, Desmontaje, Alineación, Rotación), Aprobar reencauches, Reportes, Subir CSV y Exportar (sus clientes), Editar datos, Mis operarios (usuario, nombre y contraseña), Mi Perfil\n❌ Clientes, otros usuarios")
+                st.info("✅ Vehículos, Llantas, Servicios (Montaje, Desmontaje, Alineación, Rotación), Aprobar reencauches, Precios y reencauches (bandas) de llantas, Reportes, Subir CSV y Exportar (sus clientes), Editar datos, Mis operarios (crear y editar, solo con sus clientes), Mi Perfil\n❌ Clientes, otros usuarios")
             elif st.session_state['nivel'] == 3:
                 st.warning("✅ Llantas, Servicios (Montaje, Desmontaje, Alineación, Rotación), Reportes, Mi Perfil (solo registrar)\n❌ Vehículos, Clientes, Editar datos")
             elif st.session_state['nivel'] == 4:
