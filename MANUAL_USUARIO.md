@@ -34,7 +34,7 @@ Seleccione **Cerrar Sesión** en la barra lateral. Cierre siempre la sesión cua
 | Nivel | Rol | Opciones principales visibles |
 |---|---|---|
 | 1 | Administrador | Clientes, vehículos, llantas, estado de llantas, servicios, reportes, subir/exportar datos, edición de datos y usuarios |
-| 2 | Supervisor | Vehículos, llantas, estado de llantas, servicios, reportes, subir/exportar datos de sus clientes, edición de datos (incluye precios y reencauches de cada llanta), aprobación de reencauches, asignación de precios de sus clientes y **Mis Operarios** (crear y editar operarios) |
+| 2 | Supervisor | Vehículos, llantas, estado de llantas, servicios, reportes, subir/exportar datos de sus clientes, edición de datos (incluye precios y reencauches de cada llanta), aprobación de reencauches, asignación de precios y bandas de sus clientes y **Mis Operarios** (crear y editar operarios) |
 | 3 | Operario | Llantas, estado de llantas, servicios, reportes y exportación |
 | 4 | Admin Cliente | Vehículos, llantas, estado de llantas, servicios, reportes, exportación y edición de datos de los clientes asignados |
 
@@ -105,7 +105,7 @@ El sistema mantiene el **kilometraje actual** de cada vehículo con el último r
 2. Abra **Registrar Llanta**.
 3. Seleccione el **Cliente** y el **Frente**.
 4. Complete **Marca de Llanta**, **Diseño** y **Dimensión**.
-5. Si tiene el dato, escriba el **Precio de la llanta (opcional)**. Puede dejarlo en 0 y asignarlo después en **Estado de Llantas → Asignación de Precios**, por ejemplo de forma masiva cuando llegue la factura.
+5. Si tiene el dato, escriba el **Precio de la llanta (opcional)**. Puede dejarlo en 0 y asignarlo después en **Estado de Llantas → Precios y Bandas**, por ejemplo de forma masiva cuando llegue la factura.
 6. Deje vacío **ID Llanta** para que el sistema lo genere automáticamente, salvo que deba conservar un identificador existente.
 7. Seleccione **Registrar Llanta**.
 
@@ -119,12 +119,13 @@ Ingrese a **Estado de Llantas** y utilice las siguientes pestañas:
 - **Aprobar Reencauches:** seleccione las llantas autorizadas, elija marca, referencia, dimensión y rin del **catálogo de reencauche** e ingrese el precio.
   - **Rechazar (la planta no aprueba el reencauche):** marque las llantas, abra **Rechazar seleccionadas → FVU**, elija la **clasificación FVU**, escriba observaciones si hace falta, marque la confirmación y pulse **Rechazar y enviar a FVU**. La llanta queda en **FVU** sin sumar vida y entra al informe de fin de vida útil.
 - **Análisis de Costos:** consulte y recalcule el costo por kilómetro de una llanta.
-- **Asignación de Precios:** registre o actualice los precios por vida de la llanta.
-  - **Asignación masiva:** filtre por cliente, marca, referencia, dimensión, vida actual o disponibilidad; elija la vida y el precio; marque las llantas (o use **Seleccionar las llantas filtradas**) y pulse **Aplicar a seleccionadas**.
+- **Precios y Bandas:** registre o actualice los precios por vida y la banda de reencauche de las llantas.
+  - **Asignación masiva:** filtre por cliente, marca, referencia, dimensión, vida actual o disponibilidad. En **¿Qué asignar?** elija **Precio**, **Banda de reencauche** o **Precio y banda**. Elija la vida, el precio o la banda del catálogo de reencauches, marque las llantas (o use **Seleccionar las llantas filtradas**) y pulse **Aplicar a seleccionadas**.
+  - La banda solo se asigna a las vidas 2, 3 y 4, y solo a llantas que ya llegaron a esa vida. Las demás llantas marcadas se omiten y el sistema indica cuántas.
   - **Editar precios llanta por llanta:** despliegue esta sección para cambiar precios individuales en la tabla.
   - Al guardar, los costos/km de las llantas modificadas se recalculan automáticamente.
 
-La aprobación de reencauches y la asignación de precios las hacen el administrador y el supervisor (este, solo de sus clientes). El supervisor también puede cambiar el precio de cada vida y el reencauche (banda) de cada vida de una llanta en **Editar/Eliminar Datos → Llantas**.
+La aprobación de reencauches y la asignación de precios y bandas las hacen el administrador y el supervisor (este, solo de sus clientes). El supervisor también puede cambiar el precio de cada vida y el reencauche (banda) de cada vida de una llanta en **Editar/Eliminar Datos → Llantas**.
 
 ## 8. Servicios
 

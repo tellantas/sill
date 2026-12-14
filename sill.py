@@ -2036,7 +2036,7 @@ def ver_llantas_disponibles():
         st.info("No tienes clientes asignados")
         return
 
-    tab1, tab2, tab3, tab4 = pestanas(["📋 Ver Todas", "✅ Aprobar Reencauches", "💰 Análisis de Costos", "💲 Asignación de Precios"], key="sec_estado_llantas")
+    tab1, tab2, tab3, tab4 = pestanas(["📋 Ver Todas", "✅ Aprobar Reencauches", "💰 Análisis de Costos", "💲 Precios y Bandas"], key="sec_estado_llantas")
 
     if tab1:
         st.subheader("Inventario de Llantas")
@@ -2342,7 +2342,7 @@ def ver_llantas_disponibles():
             st.info("No hay suficientes datos de servicios para calcular el costo/km acumulado")
 
     if tab4:
-        st.subheader("💲 Asignación de Precios")
+        st.subheader("💲 Asignación de Precios y Bandas de Reencauche")
         mostrar_aviso('precios')
 
         if st.session_state.get('nivel', 99) not in (1, 2):
@@ -2352,7 +2352,7 @@ def ver_llantas_disponibles():
 
             # ---------- ASIGNACIÓN MASIVA ----------
             st.write("### Asignación masiva")
-            st.caption("Filtra las llantas, marca las que quieras y aplica el mismo precio a todas.")
+            st.caption("Filtra las llantas, marca las que quieras y aplica el mismo precio, la misma banda de reencauche o ambos a todas.")
 
             df_clientes_p = filtrar_por_clientes(leer_hoja(SHEET_CLIENTES), 'nit', clientes_acceso)
             nombres_clientes = dict(zip(df_clientes_p['nit'], df_clientes_p['nombre_cliente'])) if not df_clientes_p.empty else {}
@@ -2369,7 +2369,8 @@ def ver_llantas_disponibles():
                 st.stop()
             df_llantas = resultado_busqueda("precios", lambda: leer_filtrado(
                 SHEET_LLANTAS, 'id_llanta,nit_cliente,marca_llanta,referencia,dimension,vida_actual,disponibilidad,'
-                + ','.join(cols_precio_vida), eq={'nit_cliente': str(buscados_p['nit'])}))
+                'reencauche1,reencauche2,reencauche3,' + ','.join(cols_precio_vida),
+                eq={'nit_cliente': str(buscados_p['nit'])}))
             st.caption(f"{len(df_llantas):,} llantas de {nombres_clientes.get(buscados_p['nit'], buscados_p['nit'])}")
 
             col_f1, col_f2, col_f3 = st.columns(3)
@@ -2393,12 +2394,29 @@ def ver_llantas_disponibles():
                 if filtro_disp_p != 'Todas':
                     df_masivo = df_masivo[df_masivo['disponibilidad'].astype(str) == filtro_disp_p]
 
+            que_asignar = st.radio("¿Qué asignar?", ["💰 Precio", "♻️ Banda de reencauche", "💰 Precio y ♻️ banda"],
+                                   horizontal=True, key="masivo_que_asignar")
+            con_precio = "Precio" in que_asignar
+            con_banda = "banda" in que_asignar.lower()
+
             col_p1, col_p2 = st.columns(2)
             with col_p1:
-                vida_precio = st.selectbox("Vida a la que aplica el precio", options=[1, 2, 3, 4],
-                                           format_func=lambda v: f"Vida {v}", key="precio_masivo_vida")
+                vida_precio = st.selectbox("Vida a la que aplica", options=[2, 3, 4] if con_banda else [1, 2, 3, 4],
+                                           format_func=lambda v: f"Vida {v}", key=f"precio_masivo_vida_{con_banda}")
+            precio_masivo = 0.0
             with col_p2:
-                precio_masivo = st.number_input("💰 Precio", min_value=0.0, value=0.0, step=10000.0, key="precio_masivo_valor")
+                if con_precio:
+                    precio_masivo = st.number_input("💰 Precio", min_value=0.0, value=0.0, step=10000.0, key="precio_masivo_valor")
+            banda_sel = None
+            if con_banda:
+                st.caption(f"Banda (reencauche) de la vida {vida_precio}, desde el catálogo de reencauches. "
+                           f"Solo se asigna a llantas que ya están en vida {vida_precio} o más.")
+                try:
+                    df_cat_banda = cargar_catalogo_reencauche()
+                except Exception as error:
+                    st.error(f"No se pudo leer el catálogo de reencauches en Supabase: {error}")
+                    df_cat_banda = pd.DataFrame()
+                banda_sel = selector_reencauche(df_cat_banda, "banda_masiva", columnas=st.columns(4))
 
             if df_masivo.empty:
                 st.info("No hay llantas que cumplan los filtros")
@@ -2408,7 +2426,10 @@ def ver_llantas_disponibles():
                 seleccionar_todas = st.checkbox(f"Seleccionar las {len(df_masivo)} llantas filtradas", key=f"precio_sel_todas_{clave_filtros}")
 
                 col_precio_sel = f'precio_vida{vida_precio}'
-                cols_vista = [c for c in ['id_llanta', 'marca_llanta', 'referencia', 'dimension', 'vida_actual', col_precio_sel] if c in df_masivo.columns]
+                col_banda_sel = f'reencauche{vida_precio - 1}'
+                cols_vista = [c for c in ['id_llanta', 'marca_llanta', 'referencia', 'dimension', 'vida_actual']
+                              + ([col_precio_sel] if con_precio else []) + ([col_banda_sel] if con_banda else [])
+                              if c in df_masivo.columns]
                 df_vista = df_masivo[cols_vista].copy()
                 df_vista.insert(0, 'seleccionar', seleccionar_todas)
 
@@ -2422,13 +2443,22 @@ def ver_llantas_disponibles():
                         'dimension':    st.column_config.TextColumn("Dimensión"),
                         'vida_actual':  st.column_config.NumberColumn("Vida actual"),
                         col_precio_sel: st.column_config.NumberColumn(f"Precio actual vida {vida_precio}", format="$ %d"),
+                        col_banda_sel:  st.column_config.TextColumn(f"Banda actual vida {vida_precio}"),
                     },
                     disabled=[c for c in cols_vista],
                     hide_index=True,
                     use_container_width=True,
-                    key=f"precio_masivo_tabla_{clave_filtros}_{vida_precio}_{seleccionar_todas}"
+                    key=f"precio_masivo_tabla_{clave_filtros}_{vida_precio}_{que_asignar}_{seleccionar_todas}"
                 )
                 ids_seleccionados = df_seleccion.loc[df_seleccion['seleccionar'], 'id_llanta'].astype(str).tolist()
+
+                # La banda de la vida N solo aplica a llantas que ya llegaron a esa vida
+                ids_sin_vida = []
+                if con_banda and ids_seleccionados:
+                    vidas = pd.to_numeric(df_seleccion.set_index(df_seleccion['id_llanta'].astype(str))
+                                          .loc[ids_seleccionados, 'vida_actual'], errors='coerce').fillna(1)
+                    ids_sin_vida = vidas[vidas < vida_precio].index.tolist()
+                ids_aplicar = [i for i in ids_seleccionados if i not in set(ids_sin_vida)]
 
                 col_btn1, col_btn2 = st.columns([1, 3])
                 with col_btn1:
@@ -2436,25 +2466,49 @@ def ver_llantas_disponibles():
                                             disabled=len(ids_seleccionados) == 0, key="precio_masivo_aplicar")
                 with col_btn2:
                     if ids_seleccionados:
-                        st.write(f"Se asignará **${precio_masivo:,.0f}** como precio de **vida {vida_precio}** a **{len(ids_seleccionados)}** llantas")
+                        partes = []
+                        if con_precio:
+                            partes.append(f"**${precio_masivo:,.0f}** como precio")
+                        if con_banda and banda_sel is not None:
+                            partes.append(f"la banda **{texto_reencauche(banda_sel)}**")
+                        st.write(f"Se asignará {' y '.join(partes)} de **vida {vida_precio}** a **{len(ids_aplicar)}** llantas")
+                        if ids_sin_vida:
+                            st.caption(f"⚠️ {len(ids_sin_vida)} llantas seleccionadas no han llegado a la vida "
+                                       f"{vida_precio} y se omiten: {', '.join(ids_sin_vida[:10])}"
+                                       + ("…" if len(ids_sin_vida) > 10 else ""))
 
                 if aplicar_btn:
-                    if precio_masivo <= 0:
+                    if con_precio and precio_masivo <= 0:
                         st.error("⚠️ Debes ingresar un precio mayor a cero")
+                    elif con_banda and banda_sel is None:
+                        st.error("⚠️ Debes elegir la banda del catálogo de reencauches")
+                    elif not ids_aplicar:
+                        st.error(f"⚠️ Ninguna de las llantas seleccionadas está en vida {vida_precio} o más")
                     else:
                         # Solo las llantas seleccionadas y sus servicios (filtrado en el servidor)
-                        df_todos = leer_filtrado(SHEET_LLANTAS, in_=('id_llanta', ids_seleccionados))
-                        df_todos[col_precio_sel] = precio_masivo
+                        df_todos = leer_filtrado(SHEET_LLANTAS, in_=('id_llanta', ids_aplicar))
+                        if con_precio:
+                            df_todos[col_precio_sel] = precio_masivo
+                        if con_banda:
+                            df_todos[col_banda_sel] = texto_reencauche(banda_sel)
+                            df_todos[f'id_reencauche{vida_precio - 1}'] = valor_nativo(banda_sel['id'])
                         df_todos['fecha_modificacion'] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-                        srv_sel = leer_filtrado(SHEET_SERVICIOS, 'id_servicio,id_llanta,vida,km_llanta',
-                                                in_=('id_llanta', ids_seleccionados))
-                        df_todos = recalcular_costos_km_lote(df_todos, srv_sel, ids_seleccionados)
+                        if con_precio:
+                            srv_sel = leer_filtrado(SHEET_SERVICIOS, 'id_servicio,id_llanta,vida,km_llanta',
+                                                    in_=('id_llanta', ids_aplicar))
+                            df_todos = recalcular_costos_km_lote(df_todos, srv_sel, ids_aplicar)
                         try:
                             guardar_filas(SHEET_LLANTAS, df_todos)
                         except Exception as e:
-                            st.error(f"❌ No se pudieron guardar los precios: {e}")
+                            st.error(f"❌ No se pudieron guardar los cambios: {e}")
                             st.stop()
-                        avisar_y_recargar('precios', f"✅ Precio vida {vida_precio} de ${precio_masivo:,.0f} asignado a {len(ids_seleccionados)} llantas",
+                        hecho = []
+                        if con_precio:
+                            hecho.append(f"precio ${precio_masivo:,.0f}")
+                        if con_banda:
+                            hecho.append(f"banda {texto_reencauche(banda_sel)}")
+                        avisar_y_recargar('precios', f"✅ Vida {vida_precio}: {' y '.join(hecho)} asignado a {len(ids_aplicar)} llantas"
+                                          + (f" ({len(ids_sin_vida)} omitidas por no estar en esa vida)" if ids_sin_vida else ""),
                                           limpiar=[clave_resultado('precios')])
 
             # ---------- EDICIÓN INDIVIDUAL ----------
@@ -3061,7 +3115,7 @@ def crear_llantas():
             precio_vida1_nueva = st.number_input(
                 "💰 Precio de la llanta (opcional)", min_value=0.0, value=0.0, step=10000.0,
                 key="llanta_precio_nueva",
-                help="Puedes dejarlo en 0 y asignarlo después en Estado de Llantas → Asignación de Precios "
+                help="Puedes dejarlo en 0 y asignarlo después en Estado de Llantas → Precios y Bandas "
                      "(por ejemplo, de forma masiva cuando llegue la factura).")
         if es_reencauche:
             st.caption("La llanta se crea en **vida 2**, en estado reencauche aprobado (disponible para montar). "
