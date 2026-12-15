@@ -2,7 +2,7 @@
 
 ## Sistema Integrado de Llantas (SILL)
 
-**Versión:** 1.3  
+**Versión:** 1.4  
 **Fecha:** diciembre de 2026  
 **Dirigido a:** administradores, supervisores, operarios y administradores de cliente
 
@@ -35,7 +35,7 @@ Seleccione **Cerrar Sesión** en la barra lateral. Cierre siempre la sesión cua
 |---|---|---|
 | 1 | Administrador | Clientes, vehículos, llantas, estado de llantas, servicios, reportes, subir/exportar datos, edición de datos y usuarios |
 | 2 | Supervisor | Vehículos, llantas, estado de llantas, servicios, reportes, subir/exportar datos de sus clientes, edición de datos (incluye precios y reencauches de cada llanta), aprobación de reencauches, asignación de precios y bandas de sus clientes y **Mis Operarios** (crear y editar operarios) |
-| 3 | Operario | Llantas, estado de llantas, servicios, reportes y exportación |
+| 3 | Operario | Registro de llantas, estado de llantas (consulta y costos), servicios (registro, montaje, desmontaje, alineación y rotación), reportes, exportación y Mi Perfil, solo de sus clientes |
 | 4 | Admin Cliente | Vehículos, llantas, estado de llantas, servicios, reportes, exportación y edición de datos de los clientes asignados |
 
 Los usuarios de nivel 2, 3 y 4 únicamente pueden consultar los clientes que les hayan sido asignados. Si aparece un mensaje de permisos insuficientes, solicite al administrador que revise el nivel y los clientes asignados.
@@ -108,6 +108,8 @@ El sistema mantiene el **kilometraje actual** de cada vehículo con el último r
 5. Si tiene el dato, escriba el **Precio de la llanta (opcional)**. Puede dejarlo en 0 y asignarlo después en **Estado de Llantas → Precios y Bandas**, por ejemplo de forma masiva cuando llegue la factura.
 6. Deje vacío **ID Llanta** para que el sistema lo genere automáticamente, salvo que deba conservar un identificador existente.
 7. Seleccione **Registrar Llanta**.
+
+**Llanta que llega ya reencauchada:** marque **¿La llanta es un reencauche?**. La llanta se crea en **vida 2**, con el reencauche aprobado y disponible para montar. Elija la banda del **catálogo de reencauches** y, si la conoce, la **marca del casco original**. El **precio del reencauche (vida 2)** puede quedar en 0 si la flota entregó la llanta ya reencauchada. En este caso no se usan la marca, el diseño ni la dimensión de arriba.
 
 El sistema muestra un mensaje verde con el ID asignado y limpia el campo **ID Llanta**; cliente, frente, marca, diseño y dimensión se conservan para registrar la siguiente llanta. No se permite repetir un **ID Llanta** opcional dentro del mismo cliente.
 
@@ -316,7 +318,15 @@ Asigne únicamente los permisos y clientes necesarios para las funciones de cada
 
 Ingrese a **Mi Perfil** para cambiar su **nombre de usuario**, su **nombre completo** o su **contraseña** (escríbala dos veces; deje el campo vacío para conservar la actual). Seleccione **Guardar Cambios**. El nivel de acceso no se puede cambiar desde aquí.
 
-## 14. Recomendaciones de uso
+## 14. Configuración y catálogos (administrador)
+
+Estas tareas no se hacen desde las pantallas de la app:
+
+- **Catálogos:** las listas de marcas, diseños y dimensiones de llantas (`catalogo_llantas`), bandas de reencauche (`catalogo_reencauche`), clasificación FVU (`clasificacion_fvu`) y tipologías de vehículo (`catalogo_tipologias`) se mantienen en Supabase. Lo que se agregue allí aparece de inmediato en las listas de la app.
+- **Reporte de Power BI:** se configura con la variable `POWERBI_EMBED` en Railway (el enlace de publicación o el código `<iframe>` completo).
+- **Cambios masivos de datos:** se hacen con SQL en el editor de Supabase, siempre con respaldo y reversión, después de revisarlos.
+
+## 15. Recomendaciones de uso
 
 - Verifique placa, llanta, posición y kilometraje antes de guardar una operación.
 - No cierre ni actualice la pestaña mientras el sistema está guardando información.
@@ -325,7 +335,7 @@ Ingrese a **Mi Perfil** para cambiar su **nombre de usuario**, su **nombre compl
 - Cierre sesión al terminar.
 - Exporte únicamente la información necesaria y protéjala según las políticas de la empresa.
 
-## 15. Solución básica de problemas
+## 16. Solución básica de problemas
 
 ### No puedo iniciar sesión
 

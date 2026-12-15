@@ -15,7 +15,8 @@ Registro interno para seguimiento de calidad. Cada documento resume un cambio gr
 | 09 | [Acentos dañados](09_acentos.md) | PR #18 · `fase5_1_acentos.sql` | En producción |
 | 10 | [Usuarios iniciales, operarios del supervisor y usuarios inactivos](10_usuarios.md) | PR #19 · SQL de usuarios | En producción |
 | 11 | [Vista FVU, rechazo de reencauche y profundidad en el montaje](11_fvu_montaje.md) | `fase4_3_vista_fvu.sql` · PR (fase 6.1) · `fase6_1_*` | En producción |
-| 12 | [Permisos del supervisor: precios, bandas de reencauche y operarios](12_permisos_supervisor.md) | PR (permisos supervisor) | En revisión |
+| 12 | [Permisos del supervisor: precios, bandas de reencauche y operarios](12_permisos_supervisor.md) | PR #22 | En producción |
+| 13 | [Documentos de capacitación](13_capacitacion.md) | Solo documentación | Entregado |
 
 Reglas de trabajo usadas en todos los cambios:
 - Los SQL se ejecutan a mano en el SQL Editor de Supabase, por partes y una consulta a la vez.
